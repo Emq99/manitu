@@ -7322,6 +7322,7 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 		-- Click-to-pick truck state and functions live in one table (the block is close to Lua's 200 local limit):
 		-- Truck.toggle (switch handle), Truck.seat (driver's seat you clicked), Truck.onToggle(enabled), Truck.off(), Truck.sit(seat)
 		local Truck = {}
+		Truck.driverSeatName = nil -- exact Name of the driver's seat once you know it from the console line "seats in <truck>: ..." (nil = guess)
 		local function pause(seconds) task.wait(seconds / buySpeed) end
 		local buying, bought, total, progressShown = false, 0, 0, false
 		local runToken = 0
@@ -7946,6 +7947,12 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 				local names = {}
 				for _, s in ipairs(seats) do table.insert(names, s.ClassName .. ":" .. s.Name) end
 				print(("[MANITU AutoBuy] seats in %s: %s"):format(truck.Name, #names > 0 and table.concat(names, ", ") or "none"))
+				if Truck.driverSeatName then
+					for _, s in ipairs(seats) do
+						if s.Name == Truck.driverSeatName then return s end
+					end
+					warn("[MANITU AutoBuy] Truck.driverSeatName '" .. Truck.driverSeatName .. "' not found, using the guess")
+				end
 				if vehicleSeat then return vehicleSeat end
 				for _, s in ipairs(seats) do
 					if s.Name:lower():find("driver", 1, true) then return s end
