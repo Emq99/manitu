@@ -4266,7 +4266,7 @@ return {
 	},
 
 	Autobuy = {
-		description = "Buys an item from a store in bulk: pick a store, an item and an amount, then start. This tab is a visual preview for now; nothing is bought and nothing in the game is touched.",
+		description = "Buys an item from a store in bulk: pick a store, an item and an amount, then start. It walks to the item, puts it on the counter, pays the cashier and brings the item back to where you started.",
 		features = {
 			{ heading = "Overview" },
 			{ name = "AutoBuy Statistics", icon = "#", description = "Four cards showing the store, item, amount and status." },
@@ -4277,8 +4277,8 @@ return {
 			{ name = "Open Box After Purchase", icon = "\u{25A3}", description = "Switch on to open each box after buying it. Off by default." },
 			{ name = "Total Cost", icon = "$", description = "The item price times the amount, or Price unknown when an item has no price." },
 			{ heading = "Actions" },
-			{ name = "Start AutoBuy", icon = "\u{25B6}", description = "Needs a store and an item. Runs a simulated purchase with a progress bar." },
-			{ name = "Stop", icon = "\u{25A0}", description = "Stops the simulated purchase and sets the status back to Idle." },
+			{ name = "Start AutoBuy", icon = "\u{25B6}", description = "Needs a store and an item. Buys the chosen amount one by one and shows progress and the current step." },
+			{ name = "Stop", icon = "\u{25A0}", description = "Stops buying and takes you back to where you started." },
 			{ name = "AutoBuy Status", icon = "\u{25C8}", description = "Shows what the tab is doing right now, such as Ready, Buying or Done." },
 		},
 	},
@@ -7010,49 +7010,27 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 		K.finishBuild()
 	end
 
-	-- AutoBuy tab. UI ONLY: nothing in this block buys, opens boxes, talks to NPCs, collects cashier IDs, teleports or
-	-- touches the game in any way (no remotes, no Workspace access). Stores, items and prices are mock data, and
-	-- Start AutoBuy only runs a visual simulation. Connect real behaviour later inside the on... functions.
+	-- AutoBuy tab (LIVE, v3). Replaces the whole AutoBuy `do ... end` block.
+	-- Fixes: robust price lookup (with retry + console debug), cashier ID collection with debug output.
+	-- Uses what is already in scope: ui, library, player, UI, task, E, USE_EMOJI_LABELS, ICONS, applyDrawnIcon, createKit.
 	do
-		local TweenService = game:GetService("TweenService")
+		local RS = game:GetService("ReplicatedStorage")
 		local autoTab = ui:CreateTab("Autobuy")
 		applyDrawnIcon("Autobuy", ICONS.Autobuy)
 		local K = createKit(autoTab, "Autobuy")
 		local T, PAL = K.theme, K.palettes
-		local rounded, outlined, tween, paint = K.rounded, K.outlined, K.tween, K.paint
+		local paint = K.paint
 		local newSection, findButton, makeLabel, makeCard = K.newSection, K.findButton, K.makeLabel, K.makeCard
 
-		---------------------------------------------------------------- placeholder data (replace later)
-		local STORES = { -- the six stores, in this order; every item and price below is a placeholder
-			{ name = "Wood R Us", items = {
-				{ name = "BasicHatchet", price = 100 }, { name = "SteelAxe", price = 250 }, { name = "Sawmill Blade", price = 400 },
-				{ name = "Plank Cart", price = 650 }, { name = "Wood Chest", price = 90 }, { name = "Lumber Crate", price = 120 },
-			} },
-			{ name = "Link's Logic", items = {
-				{ name = "Switch", price = 50 }, { name = "Wire Spool", price = 30 }, { name = "Lever", price = 25 },
-				{ name = "Timer Block", price = 80 }, { name = "Relay", price = 120 }, { name = "Sensor", price = 150 },
-			} },
-			{ name = "Bob's Shack", items = {
-				{ name = "Wooden Stool", price = 45 }, { name = "Table Lamp", price = 60 }, { name = "Wall Sign", price = 20 },
-				{ name = "Shelf", price = 75 }, { name = "Floor Rug", price = 30 }, { name = "Fence Kit", price = 55 },
-			} },
-			{ name = "Fine Arts Shop", items = {
-				{ name = "Canvas", price = 40 }, { name = "Paint Set", price = 85 }, { name = "Easel", price = 120 },
-				{ name = "Picture Frame", price = 60 }, { name = "Statue", price = 300 }, { name = "Gallery Light", price = 95 },
-			} },
-			{ name = "Boxed Cars", items = {
-				{ name = "Basic Cart", price = 400 }, { name = "Small Truck", price = 1200 }, { name = "Trailer", price = 650 },
-				{ name = "Wheel Set", price = 150 }, { name = "Engine Block", price = 900 }, { name = "Spare Seat", price = 75 },
-			} },
-			{ name = "Fancy Furnishings", items = {
-				{ name = "Armchair", price = 220 }, { name = "Couch", price = 500 }, { name = "Dining Table", price = 260 },
-				{ name = "Wardrobe", price = 340 }, { name = "Chandelier", price = 800 },
-				{ name = "Mystery Crate" }, -- no price: shows "Price unknown"
-			} },
+		---------------------------------------------------------------- stores (folder = workspace.Stores child, cashier = NPC name)
+		local STORES = {
+			{ name = "Wood R Us", folder = "WoodRUs", cashier = "Thom" },
+			{ name = "Link's Logic", folder = "LogicStore", cashier = "Lincoln" },
+			{ name = "Bob's Shack", folder = "ShackShop", cashier = "Bob" },
+			{ name = "Fine Arts Shop", folder = "FineArt", cashier = "Timothy" },
+			{ name = "Boxed Cars", folder = "CarStore", cashier = "Jenny" },
+			{ name = "Fancy Furnishings", folder = "FurnitureStore", cashier = "Corey" },
 		}
-		-- Placeholder: the first Start AutoBuy for these stores only shows the "Need ID" warning (nothing is collected);
-		-- pressing it again carries on with the simulation.
-		local STORES_NEEDING_ID = { ["Wood R Us"] = true }
 		local DEFAULT_AMOUNT = 1
 		local DASH = "\u{2014}"
 		local START_TEXT = E("\u{1F6D2}", "Start AutoBuy")
@@ -7060,15 +7038,6 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 		local OPEN_BOX_TEXT = "Open Box After Purchase"
 		local ACTIVE_TEXT = USE_EMOJI_LABELS and "Active \u{2705}" or "Active"
 
-		---------------------------------------------------------------- callbacks (all empty for now)
-		local function onStoreSelected(storeName) emit("Autobuy.StoreSelected", storeName) end
-		local function onItemSelected(entry) emit("Autobuy.ItemSelected", entry) end
-		local function onAmountChanged(amount) emit("Autobuy.AmountChanged", amount) end
-		local function onOpenBoxToggled(enabled) emit("Autobuy.OpenBoxToggled", enabled) end
-		local function onStartAutoBuy(storeName, entry, amount) emit("Autobuy.StartAutoBuy", storeName, entry, amount) end
-		local function onStopAutoBuy() emit("Autobuy.StopAutoBuy") end
-
-		---------------------------------------------------------------- helpers
 		local function formatMoney(value)
 			local digits = tostring(math.floor(value + .5))
 			local grouped = digits:reverse():gsub("(%d%d%d)", "%1,"):reverse()
@@ -7079,22 +7048,31 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 			return entry.name .. " " .. DASH .. " " .. (entry.price and formatMoney(entry.price) or "$?")
 		end
 
-		---------------------------------------------------------------- local UI state (nothing here reads or changes the game)
-		local storeName -- the selected store's name
-		local item, selectedRow -- the selected placeholder item and its row text in the dropdown
-		local rowMap = {} -- row text -> item, for the selected store
+		---------------------------------------------------------------- UI state
+		local storeName, storeInfo
+		local item, selectedRow
+		local rowMap = {}
 		local amount = DEFAULT_AMOUNT
 		local openBox = false
 		local buying, bought, total, progressShown = false, 0, 0, false
 		local runToken = 0
-		local idKnown = {}
-		local message, messageToken = nil, 0 -- a message replaces the derived status until the next change
+		local loopBusy = false
+		local message, messageToken = nil, 0
+		local priceRetry = 0
+		local stage = nil -- what the purchase loop is doing right now, shown in the status panel
+		local badItems = {} -- store items skipped during this run
 
 		local render, renderProgress
 		local storeSelected, itemSelected, startClicked, stopClicked
 		local setStat, setStatus, setProgress
 		local totalValue
 		local storeStyle, itemStyle, itemDropdown, startColor
+
+		local function setStage(text)
+			stage = text
+			if text then print("[MANITU AutoBuy] " .. text) end
+			if render then render() end
+		end
 
 		local function setMessage(text, tone, seconds)
 			messageToken += 1
@@ -7113,10 +7091,260 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 			messageToken += 1
 			message = nil
 		end
-		local function cancelRun() -- a setting changed while the simulation was running
+		local function cancelRun() -- invalidates a running purchase loop; it notices and walks you home
 			runToken += 1
 			buying, bought, progressShown = false, 0, false
 		end
+
+		---------------------------------------------------------------- game side
+		local ready = false
+		local PlayerChatted, SetChatting, PromptChat, ClientIsDragging, ClientInteracted, Stores
+		local itemRegistry = {}
+		local CashierIDsByName, collected = {}, {}
+		local lastPrompt -- most recent PromptChat payload { name, id }
+		local env = getgenv and getgenv() or {}
+
+		local function getRoot()
+			local c = player.Character
+			return c and c:FindFirstChild("HumanoidRootPart")
+		end
+		local function registerItem(obj)
+			if not obj:FindFirstChild("BoxItemName") then return end
+			for _, entry in ipairs(itemRegistry) do
+				if entry.obj == obj then return end
+			end
+			table.insert(itemRegistry, { name = obj.BoxItemName.Value, obj = obj })
+		end
+		local function removeFromRegistry(obj)
+			for i, entry in ipairs(itemRegistry) do
+				if entry.obj == obj then table.remove(itemRegistry, i) return end
+			end
+		end
+		local function searchItem(itemId, folderName)
+			for _, entry in ipairs(itemRegistry) do
+				local obj = entry.obj
+				if entry.name == itemId and obj and obj.Parent and not badItems[obj] then
+					return obj
+				end
+			end
+			-- fallback: the registry can be empty, so look in the store folder directly
+			local folder = Stores and Stores:FindFirstChild(folderName)
+			if folder then
+				for _, obj in ipairs(folder:GetChildren()) do
+					local boxName = obj:FindFirstChild("BoxItemName")
+					local owner = obj:FindFirstChild("Owner")
+					if boxName and boxName.Value == itemId and not badItems[obj] and (not owner or owner.Value == nil) then
+						registerItem(obj)
+						return obj
+					end
+				end
+			end
+		end
+
+		---------------------------------------------------------------- prices
+		-- Looks for a price on an instance: a "Price" value child (also deeper down), or a "Price" attribute.
+		local function readPrice(inst)
+			if not inst then return nil end
+			local attr = tonumber(inst:GetAttribute("Price"))
+			if attr and attr > 0 then return attr end
+			local p = inst:FindFirstChild("Price") or inst:FindFirstChild("Price", true)
+			if p then
+				local ok, value = pcall(function() return p.Value end)
+				local n = ok and tonumber(value)
+				if n and n > 0 then return n end
+			end
+			return nil
+		end
+
+		local warnedPrice = {}
+		local function getPrice(itemId, storeObj)
+			-- 0) the old script's way: every ClientItemInfo child with that name that has a Price
+			do
+				local info0 = RS:FindFirstChild("ClientItemInfo")
+				local sum = 0
+				if info0 then
+					for _, v in ipairs(info0:GetChildren()) do
+						if v.Name == itemId and v:FindFirstChild("Price") then sum += tonumber(v.Price.Value) or 0 end
+					end
+				end
+				if sum > 0 then return sum end
+			end
+			-- 1) the store item itself
+			local price = readPrice(storeObj)
+			if price then return price end
+
+			-- 2) ReplicatedStorage.ClientItemInfo: exact name, then deep search, then any child with that name
+			local info = RS:FindFirstChild("ClientItemInfo")
+			if info then
+				price = readPrice(info:FindFirstChild(itemId)) or readPrice(info:FindFirstChild(itemId, true))
+				if price then return price end
+				for _, v in ipairs(info:GetDescendants()) do
+					if v.Name == itemId then
+						price = readPrice(v)
+						if price then return price end
+					end
+				end
+			end
+
+			if not warnedPrice[itemId] then
+				warnedPrice[itemId] = true
+				local where = info and info:FindFirstChild(itemId)
+				local kids = {}
+				if where then
+					for _, c in ipairs(where:GetChildren()) do table.insert(kids, c.Name .. ":" .. c.ClassName) end
+				end
+				warn(("[MANITU AutoBuy] no price for '%s'. ClientItemInfo %s. Children: %s"):format(
+					itemId,
+					info and (where and "has the item" or "does NOT have the item") or "not found",
+					#kids > 0 and table.concat(kids, ", ") or "(none)"))
+			end
+			return nil
+		end
+
+		local function getStoreItems(folderName)
+			local list, seen = {}, {}
+			local folder = Stores and Stores:FindFirstChild(folderName)
+			if not folder then return list end
+			for _, v in pairs(folder:GetChildren()) do
+				if v:FindFirstChild("Type") and v.Type.Value ~= "Blueprint" and v:FindFirstChild("BoxItemName") then
+					local id = v.BoxItemName.Value
+					if not seen[id] then
+						seen[id] = true
+						table.insert(list, { name = id, price = getPrice(id, v) })
+					end
+				end
+			end
+			table.sort(list, function(a, b) return a.name < b.name end)
+			return list
+		end
+
+		local function getCounter(itemMain) -- nearest counter within 200 studs
+			local best, bestDist = nil, 200
+			for _, folder in pairs(Stores:GetChildren()) do
+				for _, v in pairs(folder:GetChildren()) do
+					if v.Name:lower() == "counter" and v:IsA("BasePart") then
+						local d = (itemMain.Position - v.Position).Magnitude
+						if d <= bestDist then best, bestDist = v, d end
+					end
+				end
+			end
+			return best
+		end
+
+		---------------------------------------------------------------- cashier IDs
+		-- The server only sends an ID when you are near that cashier, so walk to it, ask for the chat,
+		-- wait for the ID, then walk back. If the ID arrives under a different name it is still accepted.
+		local function findCashier(name)
+			for _, v in ipairs(workspace:GetDescendants()) do
+				if v.Name == name and v:IsA("Model") then
+					local part = v:FindFirstChild("HumanoidRootPart") or v:FindFirstChild("Head") or v:FindFirstChildWhichIsA("BasePart")
+					if part then return part end
+				end
+			end
+		end
+
+		-- exactly what the old script did: one SetChatting(1) makes the server send the IDs, no walking needed
+		local function collectIDsPlain(cashierName)
+			if not SetChatting then return false end
+			for _ = 1, 2 do
+				pcall(function() SetChatting:InvokeServer(1) end)
+				local t0 = tick()
+				repeat task.wait(0.25) until CashierIDsByName[cashierName] or (tick() - t0) > 5
+				pcall(function() SetChatting:InvokeServer(0) end)
+				if CashierIDsByName[cashierName] then return true end
+			end
+			return false
+		end
+
+		local function collectID(cashierName)
+			if CashierIDsByName[cashierName] then return true end
+			if not SetChatting then return false end
+			if collectIDsPlain(cashierName) then return true end
+			warn("[MANITU AutoBuy] plain ID request failed for " .. cashierName .. ", trying by walking to the cashier")
+			local root = getRoot()
+			if not root then return false end
+			local home = root.CFrame
+			local npc = findCashier(cashierName)
+			if npc then
+				root.CFrame = npc.CFrame * CFrame.new(0, 0, 5)
+				task.wait(0.5)
+			else
+				warn("[MANITU AutoBuy] cashier model not found: " .. cashierName)
+			end
+			for attempt = 1, 3 do
+				lastPrompt = nil
+				print("[MANITU AutoBuy] asking for " .. cashierName .. " ID, attempt " .. attempt)
+				pcall(function() SetChatting:InvokeServer(1) end)
+				local t0 = tick()
+				repeat task.wait(0.2) until CashierIDsByName[cashierName] or lastPrompt or (tick() - t0) > 3
+				pcall(function() SetChatting:InvokeServer(0) end)
+				if not CashierIDsByName[cashierName] and lastPrompt then
+					warn("[MANITU AutoBuy] got ID under name '" .. tostring(lastPrompt.name) .. "', using it for " .. cashierName)
+					CashierIDsByName[cashierName] = lastPrompt.id
+				end
+				if CashierIDsByName[cashierName] then break end
+				task.wait(0.3)
+			end
+			root = getRoot()
+			if root then root.CFrame = home end
+			return CashierIDsByName[cashierName] ~= nil
+		end
+
+		-- remotes and store folders are looked up in the background so the hub itself never waits on the game
+		task.spawn(function()
+			local NPCDialog = RS:WaitForChild("NPCDialog", 15)
+			local Interaction = RS:WaitForChild("Interaction", 15)
+			Stores = workspace:WaitForChild("Stores", 15)
+			if not (NPCDialog and Interaction and Stores) then
+				warn("[MANITU AutoBuy] NPCDialog / Interaction / workspace.Stores not found: buying is disabled")
+				return
+			end
+			PlayerChatted = NPCDialog:WaitForChild("PlayerChatted", 15)
+			SetChatting = NPCDialog:WaitForChild("SetChattingValue", 15)
+			PromptChat = NPCDialog:WaitForChild("PromptChat", 15)
+			ClientIsDragging = Interaction:WaitForChild("ClientIsDragging", 15)
+			ClientInteracted = Interaction:WaitForChild("ClientInteracted", 15)
+			if not (PlayerChatted and SetChatting and PromptChat and ClientIsDragging and ClientInteracted) then
+				warn("[MANITU AutoBuy] a remote is missing: buying is disabled")
+				return
+			end
+			pcall(function()
+				for _, v in pairs(Stores:GetDescendants()) do
+					if v.Name == "AssetsLoaded" then v.Parent.Name = "." end
+				end
+				local byItem = {
+					BasicHatchet = "WoodRUs", Dynamite = "ShackShop", Seat_Couch = "FurnitureStore",
+					Pickup1 = "CarStore", Painting6 = "FineArt", NeonWireRed = "LogicStore",
+				}
+				for _, v in pairs(Stores:GetDescendants()) do
+					if v.Name == "BoxItemName" and byItem[v.Value] then v.Parent.Parent.Name = byItem[v.Value] end
+				end
+			end)
+
+			library:Connect(PromptChat.OnClientEvent, function(...)
+				local args = { ... }
+				local Cashier = args[2]
+				if type(Cashier) ~= "table" or not Cashier.ID then return end
+				lastPrompt = { name = Cashier.Name, id = Cashier.ID }
+				if Cashier.Name then
+					CashierIDsByName[Cashier.Name] = Cashier.ID
+					env[Cashier.Name] = Cashier.ID
+				end
+			end)
+
+			for _, s in ipairs(STORES) do
+				local folder = Stores:FindFirstChild(s.folder)
+				if folder then
+					library:Connect(folder.ChildAdded, function(child) task.wait(); registerItem(child) end)
+					for _, obj in pairs(folder:GetChildren()) do
+						if obj:FindFirstChild("Owner") and obj.Owner.Value == nil then registerItem(obj) end
+					end
+				end
+			end
+			ready = true
+			if storeInfo then storeSelected(storeName, true) end -- a store was picked before the game side finished loading
+			task.delay(3, function() pcall(collectIDsPlain, "Thom") end) -- same as the old script
+		end)
 
 		---------------------------------------------------------------- STATISTICS
 		local statsSection, statsFrame = newSection("AutoBuy Statistics")
@@ -7137,7 +7365,6 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 		---------------------------------------------------------------- ITEM
 		local itemSection, itemFrame = newSection(E("\u{1F6D2}", "Item"))
 		itemDropdown = itemSection:DropDown("Select Item", {}, false, function(text) itemSelected(text) end)
-		-- the field shows just the item's name after a pick (the rows read "Name - $Price")
 		itemStyle = K.enhanceDropdown(itemFrame, "Select Item", function() return selectedRow end, function(text)
 			local entry = rowMap[text]
 			return entry and entry.name or nil
@@ -7148,10 +7375,10 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 		amountSection:SettingSlider({
 			name = "Amount", icon = "#", min = 1, max = 500, default = DEFAULT_AMOUNT, step = 1, flag = "AutoBuy Amount",
 			callback = function(value)
-				cancelRun(); clearMessage()
+				if buying then return end -- the running purchase keeps the amount it started with
+				clearMessage()
 				amount = value
 				render()
-				onAmountChanged(value)
 			end,
 		})
 
@@ -7159,10 +7386,10 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 		local optionsSection, optionsFrame = newSection(E("\u{1F4E6}", "Options"))
 		optionsSection:SettingToggle({
 			name = OPEN_BOX_TEXT, icon = "\u{25A0}", default = false,
-			callback = function(enabled) openBox = enabled; onOpenBoxToggled(enabled) end,
+			callback = function(enabled) openBox = enabled end,
 		})
 		if optionsFrame then
-			for _, card in ipairs(optionsFrame:GetChildren()) do -- the toggle's title is narrow: let it wrap instead of being cut off
+			for _, card in ipairs(optionsFrame:GetChildren()) do
 				if card.Name == "SettingToggle" then
 					local label = card:FindFirstChildOfClass("TextLabel")
 					if label and label.Text == OPEN_BOX_TEXT then
@@ -7191,26 +7418,20 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 
 		---------------------------------------------------------------- derived status
 		local function statusInfo()
-			if buying then
-				return E("\u{1F6D2}", "Buying " .. item.name .. "..."), T.purple, true
-			end
+			if buying then return E("\u{1F6D2}", "Buying " .. item.name .. (stage and (": " .. stage) or "...")), T.purple, true end
 			if message then return message.text, message.tone, false end
 			if not storeName then return "Idle | Pick a store & item", T.muted, false end
 			if not item then return E("\u{1F3EA}", storeName .. " | Pick an item"), T.purple, false end
 			return E("\u{2705}", "Ready: " .. storeName .. " \u{2192} " .. item.name), T.green, false
 		end
-
 		renderProgress = function()
 			if progressShown then setProgress(bought, total) else setProgress(0, amount) end
 		end
-
-		---------------------------------------------------------------- render: redraws every indicator from the state above
 		render = function()
 			setStat("store", storeName or DASH)
 			setStat("item", item and item.name or DASH)
-			setStat("amount", tostring(amount))
+			setStat("amount", tostring(buying and total or amount))
 			setStat("status", buying and ACTIVE_TEXT or "Idle", buying and T.green or T.textcolor)
-
 			if totalValue then
 				local text, tone
 				if not item then
@@ -7223,32 +7444,39 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 				totalValue.Text = USE_EMOJI_LABELS and ("\u{1F4B0} " .. text) or text
 				paint(totalValue, { TextColor3 = tone }, .15)
 			end
-
 			if startColor then startColor:SetActive(buying) end
 			renderProgress()
 			setStatus(statusInfo())
 		end
 
-		---------------------------------------------------------------- interactions (local UI simulation only)
-		UI.Display.BuyProgress = function(count) bought, progressShown = count, true; renderProgress() end
-UI.Display.BuyDone = function()
-	buying = false; setMessage(("Done! Bought %d/%d"):format(bought, total), T.green); render()
-end
-storeSelected = function(name)
-			if storeName == name then return end
-			cancelRun(); clearMessage()
+		---------------------------------------------------------------- store / item selection
+		storeSelected = function(name, reload)
+			if storeName == name and not reload then return end
+			if buying then return end
+			if not reload then priceRetry = 0 end
+			clearMessage()
 			storeName = name
-			item, selectedRow = nil, nil -- the item selection resets with the store
+			storeInfo = nil
+			for _, s in ipairs(STORES) do if s.name == name then storeInfo = s end end
+			item, selectedRow = nil, nil
 			rowMap = {}
 			local rows = {}
-			for _, entry in ipairs(STORES) do
-				if entry.name == name then
-					for _, product in ipairs(entry.items) do
+			local missing = 0
+			if ready and storeInfo then
+				local ok, list = pcall(getStoreItems, storeInfo.folder)
+				if ok then
+					for _, product in ipairs(list) do
 						local row = rowText(product)
 						rows[#rows + 1] = row
 						rowMap[row] = product
+						if not product.price then missing += 1 end
 					end
+					if #rows == 0 then setMessage("No items found in " .. name, T.amber, 3) end
+				else
+					warn("[MANITU AutoBuy] could not read the store: " .. tostring(list))
 				end
+			elseif not ready then
+				setMessage("Game data is still loading, pick the store again in a moment", T.amber, 3)
 			end
 			itemDropdown:SetList(rows)
 			if itemStyle then
@@ -7258,20 +7486,167 @@ storeSelected = function(name)
 			library.flags["Select Item"] = nil
 			if storeStyle then storeStyle.repaint() end
 			render()
-			onStoreSelected(name)
+
+			-- prices can load a moment after the store data: re-read a few times while some are missing
+			if missing > 0 and priceRetry < 4 then
+				priceRetry += 1
+				warnedPrice = {} -- allow the debug line again only on the last try
+				task.delay(2, function()
+					if storeName == name and not buying and not item and not library.destroyed then
+						storeSelected(name, true)
+					end
+				end)
+			end
 		end
 		itemSelected = function(text)
 			local entry = rowMap[text]
-			if not entry then return end
-			cancelRun(); clearMessage()
+			if not entry or buying then return end
+			clearMessage()
 			item, selectedRow = entry, text
 			if itemStyle then itemStyle.repaint() end
 			render()
-			onItemSelected(entry)
 		end
+
+		---------------------------------------------------------------- the purchase loop
+		local function alive(token) return token == runToken and not library.destroyed end
+
+		local function autoBuy(token, folderName, itemId, count, shouldOpen, cashierId)
+			local root = getRoot()
+			if not root then return 0, "No character" end
+			local home = root.CFrame
+			local got, failures, reason = 0, 0, nil
+
+			local function skip(obj)
+				badItems[obj] = true
+				removeFromRegistry(obj)
+			end
+
+			while got < count and alive(token) do
+				root = getRoot()
+				if not root then reason = "Character lost" break end
+
+				setStage(("looking for %s (%d/%d)"):format(itemId, got + 1, count))
+				local itemObject
+				local t0 = tick()
+				repeat
+					task.wait(0.03)
+					itemObject = searchItem(itemId, folderName)
+				until itemObject or not alive(token) or (tick() - t0) > 6
+				if not alive(token) then break end
+				if not itemObject then
+					local names = {}
+					for _, f in ipairs(Stores:GetChildren()) do table.insert(names, f.Name) end
+					warn(("[MANITU AutoBuy] %s not found in Stores.%s. Store folders: %s"):format(itemId, folderName, table.concat(names, ", ")))
+					reason = itemId .. " not found in store"
+					break
+				end
+
+				local itemMain = itemObject:FindFirstChild("Main") or itemObject:WaitForChild("Main", 2)
+				if not itemMain then
+					warn("[MANITU AutoBuy] item has no Main part, skipping")
+					skip(itemObject)
+					continue
+				end
+
+				local counter
+				local t1 = tick()
+				repeat task.wait(0.02); counter = getCounter(itemMain) until counter or (tick() - t1) > 4
+				if not counter then
+					warn("[MANITU AutoBuy] no counter within 200 studs of the item, skipping")
+					skip(itemObject)
+					continue
+				end
+
+				-- take ownership of the item
+				setStage("going to the item")
+				root.CFrame = itemMain.CFrame
+				task.wait(0.05)
+				local lastInteraction = itemObject:FindFirstChild("Owner") and itemObject.Owner:FindFirstChild("LastInteraction")
+				if lastInteraction then
+					local lastVal, grabStart = lastInteraction.Value, tick()
+					repeat
+						task.wait(0.02)
+						ClientIsDragging:FireServer(itemObject)
+						if (root.Position - itemMain.Position).Magnitude > 15 then
+							root.CFrame = itemMain.CFrame
+							task.wait(0.04)
+						end
+					until lastInteraction.Value > lastVal or (tick() - grabStart) > 1.5 or not alive(token)
+				else
+					for _ = 1, 15 do
+						ClientIsDragging:FireServer(itemObject)
+						task.wait(0.02)
+					end
+				end
+				if not alive(token) then break end
+
+				-- put it on the counter
+				setStage("moving it to the counter")
+				local counterPos = CFrame.new(counter.Position + Vector3.new(0, itemMain.Size.Y, 0.5))
+				for _ = 1, 8 do
+					pcall(function()
+						ClientIsDragging:FireServer(itemObject)
+						itemObject:PivotTo(counterPos)
+					end)
+					task.wait(0.02)
+				end
+
+				-- confirm the purchase; fixed 8 s deadline per item
+				setStage("paying")
+				local deadline, lastReposition, purchased = tick() + 15, tick(), false
+				repeat
+					pcall(function()
+						PlayerChatted:InvokeServer({ ID = cashierId, Character = "name", Name = "name", Dialog = "Dialog" }, "ConfirmPurchase")
+					end)
+					task.wait(0.02)
+					if tick() - lastReposition > 0.8 then
+						pcall(function()
+							ClientIsDragging:FireServer(itemObject)
+							itemObject:PivotTo(counterPos)
+						end)
+						lastReposition = tick()
+					end
+					purchased = itemObject.Parent == workspace.PlayerModels
+				until purchased or not alive(token) or tick() > deadline
+				if not alive(token) then break end
+
+				if not purchased then
+					warn("[MANITU AutoBuy] purchase did not go through (wrong cashier ID, not enough money, or item not on the counter)")
+					skip(itemObject)
+					failures += 1
+					if failures >= 5 then reason = "Purchase keeps timing out (check ID / money)" break end
+					continue
+				end
+				failures = 0
+
+				setStage("bringing it home")
+				itemObject:PivotTo(CFrame.new(home.Position))
+				task.wait(0.04)
+				if shouldOpen then ClientInteracted:FireServer(itemObject, "Open box") end
+				got += 1
+				removeFromRegistry(itemObject)
+				bought = got
+				renderProgress()
+			end
+
+			root = getRoot()
+			if root then root.CFrame = home end
+			return got, reason
+		end
+
 		startClicked = function()
-			if buying then return end -- only one simulated purchase run at a time
-			if not storeName then
+			if buying then return end
+			if not ready then
+				setMessage("Game data is not loaded (see console)", T.red, 3)
+				render()
+				return
+			end
+			if loopBusy then
+				setMessage("Previous run is still stopping, try again", T.amber, 2.5)
+				render()
+				return
+			end
+			if not storeInfo then
 				setMessage(E("\u{26A0}\u{FE0F}", "Select a store first"), T.amber, 2.5)
 				render()
 				return
@@ -7281,41 +7656,50 @@ storeSelected = function(name)
 				render()
 				return
 			end
-			if STORES_NEEDING_ID[storeName] and not idKnown[storeName] and not connected("Autobuy.StartAutoBuy") then
-				idKnown[storeName] = true -- placeholder: nothing is collected; the next press carries on
-				setMessage(E("\u{26A0}\u{FE0F}", "Need ID for " .. storeName), T.amber)
-				render()
-				return
-			end
 			clearMessage()
 			runToken += 1
 			local token = runToken
-			buying, total, bought, progressShown = true, amount, 0, true
+			badItems = {}
+			stage = "starting"
+			local info, chosen, count, shouldOpen = storeInfo, item, amount, openBox
+			buying, total, bought, progressShown = true, count, 0, true
+			loopBusy = true
 			render()
-			onStartAutoBuy(storeName, item, amount)
-if connected("Autobuy.StartAutoBuy") then return end
 			task.spawn(function()
-				local duration = math.clamp(total * .35, 1.5, 6) -- seconds
-				local started = os.clock()
-				while token == runToken do
-					local fraction = math.min((os.clock() - started) / duration, 1)
-					bought = math.floor(total * fraction + .5)
-					renderProgress()
-					if fraction >= 1 then break end
-					task.wait(.05)
-				end
-				if token ~= runToken then return end
+				local ok, got, reason = pcall(function()
+					if not CashierIDsByName[info.cashier] then
+						library:Notify("AutoBuy", "Collecting ID for " .. info.cashier .. "...")
+						setStage("getting " .. info.cashier .. "'s ID")
+						collectID(info.cashier)
+					end
+					if not alive(token) then return 0, nil end
+					if not CashierIDsByName[info.cashier] then return 0, "Need ID for " .. info.name end
+					return autoBuy(token, info.folder, chosen.name, count, shouldOpen, CashierIDsByName[info.cashier])
+				end)
+				loopBusy = false
+				stage = nil
+				if not alive(token) then return end -- stopped or hub closed: the Stop button already updated the UI
 				buying = false
-				setMessage(E("\u{2705}", ("Done! Bought %d/%d"):format(total, total)), T.green)
+				if not ok then
+					warn("[MANITU AutoBuy] " .. tostring(got))
+					setMessage("AutoBuy error, see console", T.red, 4)
+				elseif got >= count then
+					setMessage(E("\u{2705}", ("Done! Bought %d/%d"):format(got, count)), T.green)
+				else
+					setMessage(("%s (%d/%d bought)"):format(reason or "Stopped early", got, count), T.red, 5)
+				end
 				render()
 			end)
 		end
+
 		stopClicked = function()
 			cancelRun()
 			setMessage(E("\u{1F6D1}", "Stopped"), T.red)
 			render()
-			onStopAutoBuy()
 		end
+
+		-- hub closed: stop any running loop so it walks you home instead of continuing
+		library:OnShutdown(function() runToken += 1 end)
 
 		render()
 		K.finishBuild()
