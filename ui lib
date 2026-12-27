@@ -4502,9 +4502,12 @@ UI.Events = {
 	["Autobuy.AmountChanged"] = "amount",
 	["Autobuy.ItemSelected"] = "entry",
 	["Autobuy.OpenBoxToggled"] = "enabled",
+	["Autobuy.SpeedChanged"] = "speed",
 	["Autobuy.StartAutoBuy"] = "storeName, entry, amount",
 	["Autobuy.StopAutoBuy"] = "",
 	["Autobuy.StoreSelected"] = "storeName",
+	["Autobuy.TruckBatchChanged"] = "count",
+	["Autobuy.TruckBuyToggled"] = "enabled",
 	["Build.BlueprintSelected"] = "",
 	["Build.PlacePlank"] = "",
 	["Build.PlankSelected"] = "",
@@ -7258,26 +7261,21 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 		K.finishBuild()
 	end
 
-	-- AutoBuy tab (LIVE, v4). Replaces the whole AutoBuy `do ... end` block.
-	-- Changes vs v3: shared Hud (progress bar, ETA, ghost mode off on every end), Hud calls in startClicked/stopClicked/autoBuy.
-	-- Uses what is already in scope: ui, library, player, UI, task, E, USE_EMOJI_LABELS, ICONS, applyDrawnIcon, createKit.
+	-- AutoBuy tab (UI ONLY). Nothing in this block touches the game: all buying logic lives in the main script
+	-- (section "AUTOBUY TAB"). The tab talks to it through events and display hooks.
+	--   Events sent to the main script (UI.On):
+	--     Autobuy.StoreSelected(storeName)   Autobuy.ItemSelected(entry)       Autobuy.AmountChanged(amount)
+	--     Autobuy.SpeedChanged(speed)        Autobuy.TruckBatchChanged(count)  Autobuy.OpenBoxToggled(enabled)
+	--     Autobuy.TruckBuyToggled(enabled)   Autobuy.StartAutoBuy(storeName, entry, amount)   Autobuy.StopAutoBuy()
+	--     entry = { name = <item id>, price = <number or nil> }
+	--   Hooks the main script calls (UI.Display):
+	--     AutobuyStores(names)            fills the Select Store dropdown
+	--     AutobuyItems(list)              fills the Select Item dropdown with { name, price } entries and clears the item
+	--     AutobuyState({ buying, stage, bought, total })   drives the stats, status text and the Start button colour
+	--     AutobuyMessage(text, tone, seconds)              status line; tone = "red" | "amber" | "green" | "purple" | "muted"
+	--     AutobuyTruckBuy(enabled)        sets the Truck Buy switch without sending its event
+	-- Uses what is already in scope: ui, library, player, UI, task, emit, E, USE_EMOJI_LABELS, ICONS, applyDrawnIcon, createKit.
 	do
-		local RS = game:GetService("ReplicatedStorage")
-		-- Looks the shared Hud up at call time (getgenv().ManituHud), because the Hud is created by the main script
-		-- after this library has loaded. A missing Hud prints a warning once and does nothing.
-		local warnedNoHud = false
-		local Hud = setmetatable({}, {
-			__index = function(_, key)
-				local ok, shared = pcall(function() return getgenv().ManituHud end)
-				local real = ok and shared or nil
-				if real and real[key] then return real[key] end
-				if not warnedNoHud then
-					warnedNoHud = true
-					warn("[MANITU AutoBuy] shared Hud not found, the progress bar is disabled")
-				end
-				return function() return nil end
-			end,
-		})
 		local autoTab = ui:CreateTab("Autobuy")
 		applyDrawnIcon("Autobuy", ICONS.Autobuy)
 		local K = createKit(autoTab, "Autobuy")
@@ -7285,21 +7283,13 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 		local paint = K.paint
 		local newSection, findButton, makeLabel, makeCard = K.newSection, K.findButton, K.makeLabel, K.makeCard
 
-		---------------------------------------------------------------- stores (folder = workspace.Stores child, cashier = NPC name)
-		local STORES = {
-			{ name = "Wood R Us", folder = "WoodRUs", cashier = "Thom" },
-			{ name = "Link's Logic", folder = "LogicStore", cashier = "Lincoln" },
-			{ name = "Bob's Shack", folder = "ShackShop", cashier = "Bob" },
-			{ name = "Fine Arts Shop", folder = "FineArt", cashier = "Timothy" },
-			{ name = "Boxed Cars", folder = "CarStore", cashier = "Jenny" },
-			{ name = "Fancy Furnishings", folder = "FurnitureStore", cashier = "Corey" },
-		}
 		local DEFAULT_AMOUNT = 1
 		local DASH = "\u{2014}"
 		local START_TEXT = E("\u{1F6D2}", "Start AutoBuy")
 		local STOP_TEXT = E("\u{26D4}", "Stop")
 		local OPEN_BOX_TEXT = "Open Box After Purchase"
 		local ACTIVE_TEXT = USE_EMOJI_LABELS and "Active \u{2705}" or "Active"
+		local TONES = { red = T.red, amber = T.amber, green = T.green, purple = T.purple, muted = T.muted }
 
 		local function formatMoney(value)
 			local digits = tostring(math.floor(value + .5))
@@ -7311,43 +7301,23 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 			return entry.name .. " " .. DASH .. " " .. (entry.price and formatMoney(entry.price) or "$?")
 		end
 
-		---------------------------------------------------------------- UI state
-		local storeName, storeInfo
+		---------------------------------------------------------------- UI state (what the tab shows; nothing here is game data)
+		local storeName
 		local item, selectedRow
 		local rowMap = {}
 		local amount = DEFAULT_AMOUNT
-		local openBox = false
-		local buySpeed = 1 -- 1 = the original pace; higher divides every wait inside the purchase loop
-		local truckMode, truckBatch = false, 4 -- Truck Buy switch, and how many items one truck trip buys
-		-- Click-to-pick truck state and functions live in one table (the block is close to Lua's 200 local limit):
-		-- Truck.toggle (switch handle), Truck.seat (driver's seat you clicked), Truck.onToggle(enabled), Truck.off(), Truck.sit(seat)
-		local Truck = {}
-		Truck.driverSeatName = "DriveSeat" -- exact Name of the driver's seat once you know it from the console line "seats in <truck>: ..." (nil = guess)
-		local function pause(seconds) task.wait(seconds / buySpeed) end
-		local buying, bought, total, progressShown = false, 0, 0, false
-		local runToken = 0
-		local loopBusy = false
+		local buying, stage = false, nil
 		local message, messageToken = nil, 0
-		local priceRetry = 0
-		local stage = nil -- what the purchase loop is doing right now, shown in the status panel
-		local badItems = {} -- store items skipped during this run
 
-		local render, renderProgress
-		local storeSelected, itemSelected, startClicked, stopClicked
-		local setStat, setStatus, setProgress
-		local totalValue
-		local storeStyle, itemStyle, itemDropdown, startColor
-
-		local function setStage(text)
-			stage = text
-			if text then print("[MANITU AutoBuy] " .. text) end
-			if render then render() end
-		end
+		local render, storeSelected, itemSelected, startClicked, stopClicked
+		local runTotal = DEFAULT_AMOUNT -- amount of the running purchase, shown while buying
+		local setStat, setStatus = function() end, function() end
+		local totalValue, storeStyle, itemStyle, itemDropdown, storeDropdown, startColor, truckToggle
 
 		local function setMessage(text, tone, seconds)
 			messageToken += 1
 			local token = messageToken
-			message = { text = text, tone = tone }
+			message = { text = text, tone = TONES[tone] or T.muted }
 			if seconds then
 				task.delay(seconds, function()
 					if token == messageToken and message then
@@ -7361,260 +7331,6 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 			messageToken += 1
 			message = nil
 		end
-		local function cancelRun() -- invalidates a running purchase loop; it notices and walks you home
-			runToken += 1
-			buying, bought, progressShown = false, 0, false
-		end
-
-		---------------------------------------------------------------- game side
-		local ready = false
-		local PlayerChatted, SetChatting, PromptChat, ClientIsDragging, ClientInteracted, Stores
-		local itemRegistry = {}
-		local CashierIDsByName, collected = {}, {}
-		local lastPrompt -- most recent PromptChat payload { name, id }
-		local env = getgenv and getgenv() or {}
-
-		local function getRoot()
-			local c = player.Character
-			return c and c:FindFirstChild("HumanoidRootPart")
-		end
-		local function registerItem(obj)
-			if not obj:FindFirstChild("BoxItemName") then return end
-			for _, entry in ipairs(itemRegistry) do
-				if entry.obj == obj then return end
-			end
-			table.insert(itemRegistry, { name = obj.BoxItemName.Value, obj = obj })
-		end
-		local function removeFromRegistry(obj)
-			for i, entry in ipairs(itemRegistry) do
-				if entry.obj == obj then table.remove(itemRegistry, i) return end
-			end
-		end
-		local function searchItem(itemId, folderName)
-			for _, entry in ipairs(itemRegistry) do
-				local obj = entry.obj
-				if entry.name == itemId and obj and obj.Parent and not badItems[obj] then
-					return obj
-				end
-			end
-			-- fallback: the registry can be empty, so look in the store folder directly
-			local folder = Stores and Stores:FindFirstChild(folderName)
-			if folder then
-				for _, obj in ipairs(folder:GetChildren()) do
-					local boxName = obj:FindFirstChild("BoxItemName")
-					local owner = obj:FindFirstChild("Owner")
-					if boxName and boxName.Value == itemId and not badItems[obj] and (not owner or owner.Value == nil) then
-						registerItem(obj)
-						return obj
-					end
-				end
-			end
-		end
-
-		---------------------------------------------------------------- prices
-		-- Looks for a price on an instance: a "Price" value child (also deeper down), or a "Price" attribute.
-		local function readPrice(inst)
-			if not inst then return nil end
-			local attr = tonumber(inst:GetAttribute("Price"))
-			if attr and attr > 0 then return attr end
-			local p = inst:FindFirstChild("Price") or inst:FindFirstChild("Price", true)
-			if p then
-				local ok, value = pcall(function() return p.Value end)
-				local n = ok and tonumber(value)
-				if n and n > 0 then return n end
-			end
-			return nil
-		end
-
-		local warnedPrice = {}
-		local function getPrice(itemId, storeObj)
-			-- 0) the old script's way: every ClientItemInfo child with that name that has a Price
-			do
-				local info0 = RS:FindFirstChild("ClientItemInfo")
-				local sum = 0
-				if info0 then
-					for _, v in ipairs(info0:GetChildren()) do
-						if v.Name == itemId and v:FindFirstChild("Price") then sum += tonumber(v.Price.Value) or 0 end
-					end
-				end
-				if sum > 0 then return sum end
-			end
-			-- 1) the store item itself
-			local price = readPrice(storeObj)
-			if price then return price end
-
-			-- 2) ReplicatedStorage.ClientItemInfo: exact name, then deep search, then any child with that name
-			local info = RS:FindFirstChild("ClientItemInfo")
-			if info then
-				price = readPrice(info:FindFirstChild(itemId)) or readPrice(info:FindFirstChild(itemId, true))
-				if price then return price end
-				for _, v in ipairs(info:GetDescendants()) do
-					if v.Name == itemId then
-						price = readPrice(v)
-						if price then return price end
-					end
-				end
-			end
-
-			if not warnedPrice[itemId] then
-				warnedPrice[itemId] = true
-				local where = info and info:FindFirstChild(itemId)
-				local kids = {}
-				if where then
-					for _, c in ipairs(where:GetChildren()) do table.insert(kids, c.Name .. ":" .. c.ClassName) end
-				end
-				warn(("[MANITU AutoBuy] no price for '%s'. ClientItemInfo %s. Children: %s"):format(
-					itemId,
-					info and (where and "has the item" or "does NOT have the item") or "not found",
-					#kids > 0 and table.concat(kids, ", ") or "(none)"))
-			end
-			return nil
-		end
-
-		local function getStoreItems(folderName)
-			local list, seen = {}, {}
-			local folder = Stores and Stores:FindFirstChild(folderName)
-			if not folder then return list end
-			for _, v in pairs(folder:GetChildren()) do
-				if v:FindFirstChild("Type") and v.Type.Value ~= "Blueprint" and v:FindFirstChild("BoxItemName") then
-					local id = v.BoxItemName.Value
-					if not seen[id] then
-						seen[id] = true
-						table.insert(list, { name = id, price = getPrice(id, v) })
-					end
-				end
-			end
-			table.sort(list, function(a, b) return a.name < b.name end)
-			return list
-		end
-
-		local function getCounter(itemMain) -- nearest counter within 200 studs
-			local best, bestDist = nil, 200
-			for _, folder in pairs(Stores:GetChildren()) do
-				for _, v in pairs(folder:GetChildren()) do
-					if v.Name:lower() == "counter" and v:IsA("BasePart") then
-						local d = (itemMain.Position - v.Position).Magnitude
-						if d <= bestDist then best, bestDist = v, d end
-					end
-				end
-			end
-			return best
-		end
-
-		---------------------------------------------------------------- cashier IDs
-		-- The server only sends an ID when you are near that cashier, so walk to it, ask for the chat,
-		-- wait for the ID, then walk back. If the ID arrives under a different name it is still accepted.
-		local function findCashier(name)
-			for _, v in ipairs(workspace:GetDescendants()) do
-				if v.Name == name and v:IsA("Model") then
-					local part = v:FindFirstChild("HumanoidRootPart") or v:FindFirstChild("Head") or v:FindFirstChildWhichIsA("BasePart")
-					if part then return part end
-				end
-			end
-		end
-
-		-- exactly what the old script did: one SetChatting(1) makes the server send the IDs, no walking needed
-		local function collectIDsPlain(cashierName)
-			if not SetChatting then return false end
-			for _ = 1, 2 do
-				pcall(function() SetChatting:InvokeServer(1) end)
-				local t0 = tick()
-				repeat task.wait(0.25) until CashierIDsByName[cashierName] or (tick() - t0) > 5
-				pcall(function() SetChatting:InvokeServer(0) end)
-				if CashierIDsByName[cashierName] then return true end
-			end
-			return false
-		end
-
-		local function collectID(cashierName)
-			if CashierIDsByName[cashierName] then return true end
-			if not SetChatting then return false end
-			if collectIDsPlain(cashierName) then return true end
-			warn("[MANITU AutoBuy] plain ID request failed for " .. cashierName .. ", trying by walking to the cashier")
-			local root = getRoot()
-			if not root then return false end
-			local home = root.CFrame
-			local npc = findCashier(cashierName)
-			if npc then
-				root.CFrame = npc.CFrame * CFrame.new(0, 0, 5)
-				task.wait(0.5)
-			else
-				warn("[MANITU AutoBuy] cashier model not found: " .. cashierName)
-			end
-			for attempt = 1, 3 do
-				lastPrompt = nil
-				print("[MANITU AutoBuy] asking for " .. cashierName .. " ID, attempt " .. attempt)
-				pcall(function() SetChatting:InvokeServer(1) end)
-				local t0 = tick()
-				repeat task.wait(0.2) until CashierIDsByName[cashierName] or lastPrompt or (tick() - t0) > 3
-				pcall(function() SetChatting:InvokeServer(0) end)
-				if not CashierIDsByName[cashierName] and lastPrompt then
-					warn("[MANITU AutoBuy] got ID under name '" .. tostring(lastPrompt.name) .. "', using it for " .. cashierName)
-					CashierIDsByName[cashierName] = lastPrompt.id
-				end
-				if CashierIDsByName[cashierName] then break end
-				task.wait(0.3)
-			end
-			root = getRoot()
-			if root then root.CFrame = home end
-			return CashierIDsByName[cashierName] ~= nil
-		end
-
-		-- remotes and store folders are looked up in the background so the hub itself never waits on the game
-		task.spawn(function()
-			local NPCDialog = RS:WaitForChild("NPCDialog", 15)
-			local Interaction = RS:WaitForChild("Interaction", 15)
-			Stores = workspace:WaitForChild("Stores", 15)
-			if not (NPCDialog and Interaction and Stores) then
-				warn("[MANITU AutoBuy] NPCDialog / Interaction / workspace.Stores not found: buying is disabled")
-				return
-			end
-			PlayerChatted = NPCDialog:WaitForChild("PlayerChatted", 15)
-			SetChatting = NPCDialog:WaitForChild("SetChattingValue", 15)
-			PromptChat = NPCDialog:WaitForChild("PromptChat", 15)
-			ClientIsDragging = Interaction:WaitForChild("ClientIsDragging", 15)
-			ClientInteracted = Interaction:WaitForChild("ClientInteracted", 15)
-			if not (PlayerChatted and SetChatting and PromptChat and ClientIsDragging and ClientInteracted) then
-				warn("[MANITU AutoBuy] a remote is missing: buying is disabled")
-				return
-			end
-			pcall(function()
-				for _, v in pairs(Stores:GetDescendants()) do
-					if v.Name == "AssetsLoaded" then v.Parent.Name = "." end
-				end
-				local byItem = {
-					BasicHatchet = "WoodRUs", Dynamite = "ShackShop", Seat_Couch = "FurnitureStore",
-					Pickup1 = "CarStore", Painting6 = "FineArt", NeonWireRed = "LogicStore",
-				}
-				for _, v in pairs(Stores:GetDescendants()) do
-					if v.Name == "BoxItemName" and byItem[v.Value] then v.Parent.Parent.Name = byItem[v.Value] end
-				end
-			end)
-
-			library:Connect(PromptChat.OnClientEvent, function(...)
-				local args = { ... }
-				local Cashier = args[2]
-				if type(Cashier) ~= "table" or not Cashier.ID then return end
-				lastPrompt = { name = Cashier.Name, id = Cashier.ID }
-				if Cashier.Name then
-					CashierIDsByName[Cashier.Name] = Cashier.ID
-					env[Cashier.Name] = Cashier.ID
-				end
-			end)
-
-			for _, s in ipairs(STORES) do
-				local folder = Stores:FindFirstChild(s.folder)
-				if folder then
-					library:Connect(folder.ChildAdded, function(child) task.wait(); registerItem(child) end)
-					for _, obj in pairs(folder:GetChildren()) do
-						if obj:FindFirstChild("Owner") and obj.Owner.Value == nil then registerItem(obj) end
-					end
-				end
-			end
-			ready = true
-			if storeInfo then storeSelected(storeName, true) end -- a store was picked before the game side finished loading
-			task.delay(3, function() pcall(collectIDsPlain, "Thom") end) -- same as the old script
-		end)
 
 		---------------------------------------------------------------- STATISTICS
 		local statsSection, statsFrame = newSection("AutoBuy Statistics")
@@ -7627,9 +7343,7 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 
 		---------------------------------------------------------------- STORE
 		local storeSection, storeFrame = newSection(E("\u{1F3EA}", "Store"))
-		local storeNames = {}
-		for _, entry in ipairs(STORES) do storeNames[#storeNames + 1] = entry.name end
-		storeSection:DropDown("Select Store", storeNames, false, function(name) storeSelected(name) end)
+		storeDropdown = storeSection:DropDown("Select Store", {}, false, function(name) storeSelected(name) end)
 		storeStyle = K.enhanceDropdown(storeFrame, "Select Store", function() return storeName end)
 
 		---------------------------------------------------------------- ITEM
@@ -7645,33 +7359,32 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 		amountSection:SettingSlider({
 			name = "Amount", icon = "#", min = 1, max = 500, default = DEFAULT_AMOUNT, step = 1, flag = "AutoBuy Amount",
 			callback = function(value)
-				if buying then return end -- the running purchase keeps the amount it started with
-				clearMessage()
-				amount = value
-				render()
+				if not buying then -- a running purchase keeps the amount it started with
+					clearMessage()
+					amount = value
+					render()
+				end
+				emit("Autobuy.AmountChanged", value)
 			end,
 		})
 		amountSection:SettingSlider({
 			name = "Buy Speed", icon = "\u{00BB}", min = 1, max = 10, default = 1, step = 0.5, flag = "AutoBuy Speed",
-			callback = function(value) buySpeed = math.max(1, tonumber(value) or 1) end, -- live: also applies to a run in progress
+			callback = function(value) emit("Autobuy.SpeedChanged", value) end,
 		})
 		amountSection:SettingSlider({
 			name = "Truck Batch", icon = "#", min = 1, max = 10, default = 4, step = 1, flag = "AutoBuy Truck Batch",
-			callback = function(value) truckBatch = math.max(1, math.floor(tonumber(value) or 4)) end, -- items per truck trip
+			callback = function(value) emit("Autobuy.TruckBatchChanged", value) end,
 		})
 
 		---------------------------------------------------------------- OPTIONS + TOTAL COST
 		local optionsSection, optionsFrame = newSection(E("\u{1F4E6}", "Options"))
 		optionsSection:SettingToggle({
 			name = OPEN_BOX_TEXT, icon = "\u{25A0}", default = false,
-			callback = function(enabled) openBox = enabled end,
+			callback = function(enabled) emit("Autobuy.OpenBoxToggled", enabled) end,
 		})
-		Truck.toggle = optionsSection:SettingToggle({
+		truckToggle = optionsSection:SettingToggle({
 			name = "Truck Buy", icon = "\u{25A0}", default = false,
-			callback = function(enabled)
-				truckMode = enabled
-				if Truck.onToggle then Truck.onToggle(enabled) end
-			end,
+			callback = function(enabled) emit("Autobuy.TruckBuyToggled", enabled) end,
 		})
 		if optionsFrame then
 			for _, card in ipairs(optionsFrame:GetChildren()) do
@@ -7699,24 +7412,20 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 		actionSection:Button(STOP_TEXT, function() stopClicked() end)
 		startColor = K.makeColorButton(findButton(actionFrame, START_TEXT), PAL.green)
 		K.makeColorButton(findButton(actionFrame, STOP_TEXT), PAL.red)
-		-- The in-tab progress card was removed: progress now shows only on the shared HUD bar (with the logo).
-		setProgress = function() end
 
-		---------------------------------------------------------------- derived status
+		---------------------------------------------------------------- rendering
 		local function statusInfo()
-			if buying then return E("\u{1F6D2}", "Buying " .. item.name .. (stage and (": " .. stage) or "...")), T.purple, true end
+			if buying then return E("\u{1F6D2}", "Buying " .. (item and item.name or "") .. (stage and (": " .. stage) or "...")), T.purple, true end
 			if message then return message.text, message.tone, false end
 			if not storeName then return "Idle | Pick a store & item", T.muted, false end
 			if not item then return E("\u{1F3EA}", storeName .. " | Pick an item"), T.purple, false end
 			return E("\u{2705}", "Ready: " .. storeName .. " \u{2192} " .. item.name), T.green, false
 		end
-		renderProgress = function()
-			if progressShown then setProgress(bought, total) else setProgress(0, amount) end
-		end
+
 		render = function()
 			setStat("store", storeName or DASH)
 			setStat("item", item and item.name or DASH)
-			setStat("amount", tostring(buying and total or amount))
+			setStat("amount", tostring(buying and runTotal or amount))
 			setStat("status", buying and ACTIVE_TEXT or "Idle", buying and T.green or T.textcolor)
 			if totalValue then
 				local text, tone
@@ -7731,40 +7440,17 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 				paint(totalValue, { TextColor3 = tone }, .15)
 			end
 			if startColor then startColor:SetActive(buying) end
-			renderProgress()
 			setStatus(statusInfo())
 		end
 
-		---------------------------------------------------------------- store / item selection
-		storeSelected = function(name, reload)
-			if storeName == name and not reload then return end
-			if buying then return end
-			if not reload then priceRetry = 0 end
+		---------------------------------------------------------------- user actions (each one only sends an event)
+		storeSelected = function(name)
+			if storeName == name or buying then return end
 			clearMessage()
 			storeName = name
-			storeInfo = nil
-			for _, s in ipairs(STORES) do if s.name == name then storeInfo = s end end
 			item, selectedRow = nil, nil
 			rowMap = {}
-			local rows = {}
-			local missing = 0
-			if ready and storeInfo then
-				local ok, list = pcall(getStoreItems, storeInfo.folder)
-				if ok then
-					for _, product in ipairs(list) do
-						local row = rowText(product)
-						rows[#rows + 1] = row
-						rowMap[row] = product
-						if not product.price then missing += 1 end
-					end
-					if #rows == 0 then setMessage("No items found in " .. name, T.amber, 3) end
-				else
-					warn("[MANITU AutoBuy] could not read the store: " .. tostring(list))
-				end
-			elseif not ready then
-				setMessage("Game data is still loading, pick the store again in a moment", T.amber, 3)
-			end
-			itemDropdown:SetList(rows)
+			itemDropdown:SetList({})
 			if itemStyle then
 				itemStyle.field.Text = "Select"
 				itemStyle.repaint()
@@ -7772,18 +7458,9 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 			library.flags["Select Item"] = nil
 			if storeStyle then storeStyle.repaint() end
 			render()
-
-			-- prices can load a moment after the store data: re-read a few times while some are missing
-			if missing > 0 and priceRetry < 4 then
-				priceRetry += 1
-				warnedPrice = {} -- allow the debug line again only on the last try
-				task.delay(2, function()
-					if storeName == name and not buying and not item and not library.destroyed then
-						storeSelected(name, true)
-					end
-				end)
-			end
+			emit("Autobuy.StoreSelected", name)
 		end
+
 		itemSelected = function(text)
 			local entry = rowMap[text]
 			if not entry or buying then return end
@@ -7791,718 +7468,66 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 			item, selectedRow = entry, text
 			if itemStyle then itemStyle.repaint() end
 			render()
-		end
-
-		---------------------------------------------------------------- the purchase loop
-		local function alive(token) return token == runToken and not library.destroyed end
-
-		-- Axes are bought but never opened. UNVERIFIED: matched by item name only (no axe data exists in this file).
-		-- If an axe is still opened, add its exact store item name here.
-		local AXE_NAME_PATTERNS = {} -- empty: axes are opened too. Put { "axe", "hatchet" } back to skip them.
-		local function isAxeItem(id)
-			local lowered = tostring(id):lower()
-			for _, pattern in ipairs(AXE_NAME_PATTERNS) do
-				if lowered:find(pattern, 1, true) then return true end
-			end
-			return false
-		end
-
-		-- Brings a bought item to the drop-off (your start position). With "Open Box After Purchase" on, it holds
-		-- ownership until the box really is there, opens it, and only then returns.
-		local function deliver(token, itemObject, itemMain, home, itemId, shouldOpen)
-			setStage("bringing it home")
-			local willOpen = shouldOpen and not isAxeItem(itemId)
-			if not willOpen then
-				itemObject:PivotTo(CFrame.new(home.Position))
-				pause(0.04)
-			else
-				-- 1) stand at the drop-off, 2) hold ownership and pivot the box there until it really arrived,
-				-- 3) only then open it, 4) the loop moves on to the next purchase
-				local dropCF = CFrame.new(home.Position)
-				local root = getRoot()
-				if root then root.CFrame = CFrame.new(home.Position + Vector3.new(0, 3, 0)) end
-				pause(0.05)
-				local function boxGone()
-					return not itemObject.Parent or not itemObject:IsDescendantOf(workspace)
-				end
-				local function boxAtHome()
-					return boxGone() or (itemMain.Parent ~= nil and (itemMain.Position - dropCF.Position).Magnitude <= 15)
-				end
-				local arrived = false
-				for _ = 1, 3 do
-					for _ = 1, 5 do -- ownership burst
-						pcall(function() ClientIsDragging:FireServer(itemObject) end)
-						pause(0.01)
-					end
-					for _ = 1, 25 do
-						if not alive(token) or boxGone() then break end
-						pcall(function()
-							ClientIsDragging:FireServer(itemObject)
-							itemMain.AssemblyLinearVelocity = Vector3.zero
-							itemObject:PivotTo(dropCF)
-						end)
-						pause(0.02)
-					end
-					if not alive(token) then break end
-					if boxAtHome() then arrived = true break end
-				end
-				if alive(token) then
-					if not arrived then
-						warn("[MANITU AutoBuy] the box did not reach the drop-off, not opening it: " .. tostring(itemId))
-					elseif not boxGone() then
-						setStage("opening the box")
-						local opened = false
-						for _ = 1, 8 do
-							if not alive(token) then break end
-							pcall(function()
-								ClientIsDragging:FireServer(itemObject)
-								itemObject:PivotTo(dropCF)
-								ClientInteracted:FireServer(itemObject, "Open box")
-							end)
-							task.wait(0.12) -- server time, deliberately not scaled by the speed slider
-							if boxGone() then opened = true break end
-						end
-						if not opened and alive(token) then
-							warn("[MANITU AutoBuy] box did not open for " .. tostring(itemId))
-						end
-					end
-				end
-			end
-		end
-
-		---------------------------------------------------------------- truck buying
-		-- UNVERIFIED game assumptions (nothing in the files you gave me confirms them):
-		--   * the truck is the vehicle you are sitting in when you press Start; it is a model in workspace.PlayerModels
-		--   * one ConfirmPurchase buys every item that sits on the counter
-		--   * the truck touching an unowned item gives you network ownership of it
-		local TRUCK_BED_PART_NAME = nil -- exact bed part name if you know it; nil = a part with "bed" in its name, else the whole truck
-		local TRUCK_LIFT = 0 -- studs the bed centre sits above each item while picking up (UNCALIBRATED)
-		local TRUCK_PICKUP_WAIT = 0.35 -- seconds the truck stays on each item so it gets ownership (UNCALIBRATED, scaled by Buy Speed)
-
-		local function myHumanoid()
-			local character = player.Character
-			return character and character:FindFirstChildOfClass("Humanoid")
-		end
-
-		-- the top-level model in workspace.PlayerModels that holds the seat you are sitting in
-		local function truckOfSeat(seat)
-			local folder = workspace:FindFirstChild("PlayerModels")
-			local node = seat
-			while node and node.Parent ~= folder do node = node.Parent end
-			if not (folder and node and node:IsA("Model")) then return nil, "The seat you are in is not one of your placed items" end
-			local owner = node:FindFirstChild("Owner")
-			if owner and owner.Value ~= player then return nil, "That truck is not yours" end
-			return node
-		end
-
-		local function sitInTruck(seat, token)
-			return Truck.sit(seat, token)
-		end
-
-		local function leaveSeat()
-			local humanoid = myHumanoid()
-			if humanoid and humanoid.SeatPart then
-				humanoid.Sit = false
-				humanoid.Jump = true
-				local t0 = tick()
-				repeat task.wait(0.05) until not humanoid.SeatPart or (tick() - t0) > 1.5
-			end
-		end
-
-		---------------------------------------------------------------- click-to-pick truck (Truck Buy switch)
-		-- Turn Truck Buy on, click the truck you want, you are seated in its driver's seat, then press Start AutoBuy.
-		-- When the run ends (done, error or Stop) the switch turns itself off.
-		-- UNVERIFIED: which seat is the driver's seat. Order used: a VehicleSeat, else a seat whose name contains
-		-- "driver", else the first Seat found. Every seat found is printed so you can correct this if it picks wrong.
-		do
-			local UIS = game:GetService("UserInputService")
-			local GuiService = game:GetService("GuiService")
-			local pickConnection
-
-			function Truck.stopPicking()
-				if pickConnection then pickConnection:Disconnect() pickConnection = nil end
-			end
-
-			local function findDriverSeat(truck)
-				local vehicleSeat, seats = nil, {}
-				for _, d in ipairs(truck:GetDescendants()) do
-					if d:IsA("VehicleSeat") then
-						vehicleSeat = vehicleSeat or d
-						table.insert(seats, d)
-					elseif d:IsA("Seat") then
-						table.insert(seats, d)
-					end
-				end
-				local names = {}
-				for _, s in ipairs(seats) do table.insert(names, s.ClassName .. ":" .. s.Name) end
-				print(("[MANITU AutoBuy] seats in %s: %s"):format(truck.Name, #names > 0 and table.concat(names, ", ") or "none"))
-				if Truck.driverSeatName then
-					for _, s in ipairs(seats) do
-						if s.Name == Truck.driverSeatName then return s end
-					end
-					warn("[MANITU AutoBuy] Truck.driverSeatName '" .. Truck.driverSeatName .. "' not found, using the guess")
-				end
-				if vehicleSeat then return vehicleSeat end
-				for _, s in ipairs(seats) do
-					if (s.Name:lower():find("driver", 1, true) or s.Name:lower():find("driveseat", 1, true)) then return s end
-				end
-				return seats[1]
-			end
-
-			-- Sits you in exactly this seat. The other seats of the same truck are disabled while it runs, so the
-			-- character cannot sit in the passenger seat by touching it on the way. They are restored afterwards.
-			function Truck.sit(seat, token)
-				local humanoid = myHumanoid()
-				if not humanoid then return false end
-				if humanoid.SeatPart == seat then return true end
-				local disabled = {}
-				local folder = workspace:FindFirstChild("PlayerModels")
-				local node = seat
-				while node and node.Parent ~= folder do node = node.Parent end
-				for _, d in ipairs((node or seat.Parent):GetDescendants()) do
-					if d ~= seat and (d:IsA("Seat") or d:IsA("VehicleSeat")) then
-						disabled[d] = d.Disabled
-						d.Disabled = true
-					end
-				end
-				if humanoid.SeatPart and humanoid.SeatPart ~= seat then -- already in another seat: get out first
-					humanoid.Sit = false
-					task.wait(0.2)
-				end
-				local seated = false
-				for _ = 1, 25 do
-					if token and not alive(token) then break end
-					local root = getRoot()
-					if root then root.CFrame = seat.CFrame * CFrame.new(0, 2, 0) end
-					pcall(function() seat:Sit(humanoid) end)
-					task.wait(0.1)
-					if humanoid.SeatPart == seat then seated = true break end
-				end
-				for d, was in pairs(disabled) do
-					if d.Parent then d.Disabled = was end
-				end
-				print(("[MANITU AutoBuy] sit target %s:%s (Disabled=%s), now in %s"):format(
-					seat.ClassName, seat.Name, tostring(seat.Disabled), humanoid.SeatPart and (humanoid.SeatPart.ClassName .. ":" .. humanoid.SeatPart.Name) or "no seat"))
-				return seated
-			end
-
-			local function pointerPosition(input)
-				if input.UserInputType == Enum.UserInputType.Touch then
-					return Vector2.new(input.Position.X, input.Position.Y) + GuiService:GetGuiInset()
-				end
-				return UIS:GetMouseLocation()
-			end
-
-			local function onPickPress(input, processed)
-				if processed or not truckMode or buying then return end
-				if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
-				local camera = workspace.CurrentCamera
-				if not camera then return end
-				local position = pointerPosition(input)
-				local ray = camera:ViewportPointToRay(position.X, position.Y)
-				local params = RaycastParams.new()
-				params.FilterType = Enum.RaycastFilterType.Exclude
-				params.FilterDescendantsInstances = player.Character and { player.Character } or {}
-				local result = workspace:Raycast(ray.Origin, ray.Direction * 1000, params)
-				if not result then return end
-
-				local folder = workspace:FindFirstChild("PlayerModels")
-				local node = result.Instance
-				while node and node.Parent ~= folder do node = node.Parent end
-				if not (folder and node and node:IsA("Model")) then
-					return library:Notify("AutoBuy", "That is not one of your placed items. Click your truck.")
-				end
-				local owner = node:FindFirstChild("Owner")
-				if owner and owner.Value ~= player then
-					return library:Notify("AutoBuy", "That truck is not yours. Click your own truck.")
-				end
-				local seat = findDriverSeat(node)
-				if not seat then
-					return library:Notify("AutoBuy", "No seat found in that model. Click a truck.")
-				end
-
-				Truck.stopPicking()
-				task.spawn(function()
-					if Truck.sit(seat) then
-						Truck.seat = seat
-						setMessage(E("\u{2705}", "Truck selected, you are in the driver's seat. Press Start AutoBuy."), T.green)
-						library:Notify("AutoBuy", "Seated in " .. node.Name .. ". Press Start AutoBuy.")
-					else
-						Truck.seat = nil
-						setMessage(E("\u{26A0}\u{FE0F}", "Could not sit in that truck's seat"), T.red, 4)
-						library:Notify("AutoBuy", "Could not sit in that seat. Switch Truck Buy off and on to pick again.")
-					end
-					render()
-				end)
-			end
-
-			-- switches Truck Buy off without running its callback again
-			function Truck.off()
-				Truck.stopPicking()
-				Truck.seat = nil
-				truckMode = false
-				if Truck.toggle then Truck.toggle:Set(false, true) end
-			end
-
-			function Truck.onToggle(enabled)
-				Truck.stopPicking()
-				Truck.seat = nil
-				if not enabled then return end
-				if buying then
-					Truck.off()
-					return library:Notify("AutoBuy", "Wait until the current run is finished.")
-				end
-				setMessage(E("\u{1F449}", "Click the truck you want to use"), T.amber)
-				library:Notify("AutoBuy", "Click the truck you want to use")
-				render()
-				pickConnection = library:Connect(UIS.InputBegan, onPickPress)
-			end
-		end
-
-		-- bed centre in the truck's own pivot space, plus the part's name (nil when the whole truck is used)
-		local function bedOffset(truck)
-			local bed
-			if TRUCK_BED_PART_NAME then bed = truck:FindFirstChild(TRUCK_BED_PART_NAME, true) end
-			if not bed then
-				for _, d in ipairs(truck:GetDescendants()) do
-					if d:IsA("BasePart") and d.Name:lower():find("bed", 1, true) then bed = d break end
-				end
-			end
-			local pivot = truck:GetPivot()
-			if bed then return pivot:PointToObjectSpace(bed.Position), bed.Name end
-			local boxCF = truck:GetBoundingBox()
-			return pivot:PointToObjectSpace(boxCF.Position), nil
-		end
-
-		-- puts the bed centre at worldPoint, keeping the truck's rotation
-		local function moveTruck(truck, seat, worldPoint, offsetLocal, rot)
-			truck:PivotTo(CFrame.new(worldPoint - rot * offsetLocal) * rot)
-			pcall(function()
-				seat.AssemblyLinearVelocity = Vector3.zero
-				seat.AssemblyAngularVelocity = Vector3.zero
-			end)
-		end
-
-		-- up to n unowned copies of the item in its store
-		local function findItems(itemId, folderName, n)
-			local list, seen = {}, {}
-			local function consider(obj)
-				if #list >= n or seen[obj] or badItems[obj] or not obj.Parent then return end
-				local owner = obj:FindFirstChild("Owner")
-				if (owner and owner.Value ~= nil) or not obj:FindFirstChild("Main") then return end
-				seen[obj] = true
-				table.insert(list, obj)
-			end
-			for _, entry in ipairs(itemRegistry) do
-				if entry.name == itemId and entry.obj then consider(entry.obj) end
-			end
-			local folder = Stores and Stores:FindFirstChild(folderName)
-			if folder and #list < n then
-				for _, obj in ipairs(folder:GetChildren()) do
-					local boxName = obj:FindFirstChild("BoxItemName")
-					if boxName and boxName.Value == itemId then
-						registerItem(obj)
-						consider(obj)
-					end
-				end
-			end
-			return list
-		end
-
-		-- counter slots in a row along the counter's long side; extra items stack upward
-		local function counterSlots(counter, n, size)
-			local longAxis = counter.Size.X >= counter.Size.Z and counter.CFrame.RightVector or counter.CFrame.LookVector
-			local length = math.max(counter.Size.X, counter.Size.Z)
-			local spacing = math.max(size.X, size.Z) + 0.5
-			local perRow = math.max(1, math.floor(length / spacing))
-			local slots = {}
-			for i = 0, n - 1 do
-				local column, layer = i % perRow, i // perRow
-				local along = (column - (math.min(n, perRow) - 1) / 2) * spacing
-				slots[i + 1] = CFrame.new(counter.Position + longAxis * along + Vector3.new(0, size.Y * (1 + layer * 1.1), 0.5))
-			end
-			return slots
-		end
-
-		-- Sit in the truck, drive its bed through several store items so you get ownership of all of them, put them on
-		-- the counter together, pay once, then bring them home (and open them) one by one. Repeats until count is bought.
-		local function truckBuy(token, folderName, itemId, count, shouldOpen, cashierId, home, seat)
-			local got, failures, reason = 0, 0, nil
-			local truck, truckError = truckOfSeat(seat)
-			if not truck then return 0, truckError end
-			local function skip(obj)
-				badItems[obj] = true
-				removeFromRegistry(obj)
-			end
-
-			while got < count and alive(token) do
-				local want = math.min(math.max(1, math.floor(truckBatch)), count - got)
-				setStage(("looking for %d x %s"):format(want, itemId))
-				local items = findItems(itemId, folderName, want)
-				if #items == 0 then
-					local t0 = tick()
-					repeat
-						pause(0.05)
-						items = findItems(itemId, folderName, want)
-					until #items > 0 or not alive(token) or (tick() - t0) > 6
-				end
-				if not alive(token) then break end
-				if #items == 0 then reason = itemId .. " not found in store" break end
-
-				local counter = getCounter(items[1].Main)
-				if not counter then
-					warn("[MANITU AutoBuy] no counter within 200 studs of the items, skipping them")
-					for _, obj in ipairs(items) do skip(obj) end
-					failures += 1
-					if failures >= 5 then reason = "No counter found near the items" break end
-					continue
-				end
-
-				if not truck.Parent or not seat.Parent then reason = "The truck is gone" break end
-				local truckHomeCF = truck:GetPivot()
-
-				setStage("sitting in your truck")
-				if not sitInTruck(seat, token) then
-					if alive(token) then reason = "Could not sit in the truck" end
-					break
-				end
-				local rot = truck:GetPivot().Rotation
-				local offsetLocal, bedName = bedOffset(truck)
-				print(("[MANITU AutoBuy] truck %s, bed = %s, offset %s"):format(truck.Name, bedName or "whole truck", tostring(offsetLocal)))
-
-				-- 1) the truck bed goes through every item so you get ownership of them
-				for index, obj in ipairs(items) do
-					if not alive(token) then break end
-					local main = obj.Parent and obj:FindFirstChild("Main")
-					if main then
-						setStage(("truck picking up %d/%d"):format(index, #items))
-						moveTruck(truck, seat, main.Position + Vector3.new(0, TRUCK_LIFT, 0), offsetLocal, rot)
-						pause(TRUCK_PICKUP_WAIT)
-					end
-				end
-				if not alive(token) then break end
-
-				-- 2) all of them onto the counter together
-				setStage(("putting %d item(s) on the counter"):format(#items))
-				local slots = counterSlots(counter, #items, items[1].Main.Size)
-				for _ = 1, 12 do
-					if not alive(token) then break end
-					for index, obj in ipairs(items) do
-						if obj.Parent then
-							pcall(function()
-								ClientIsDragging:FireServer(obj)
-								obj:PivotTo(slots[index])
-							end)
-						end
-					end
-					pause(0.02)
-				end
-				if not alive(token) then break end
-				pause(0.05)
-				local placed = {}
-				for index, obj in ipairs(items) do
-					local main = obj.Parent and obj:FindFirstChild("Main")
-					if main and (main.Position - slots[index].Position).Magnitude <= 6 then
-						table.insert(placed, { obj = obj, cf = slots[index] })
-					else
-						warn("[MANITU AutoBuy] item did not stay on the counter (no ownership?), skipping it")
-						skip(obj)
-					end
-				end
-
-				-- 3) one payment loop for everything on the counter
-				local purchased = {}
-				if #placed > 0 then
-					setStage(("paying for %d item(s)"):format(#placed))
-					local deadline, lastReposition = tick() + 15, tick()
-					repeat
-						pcall(function()
-							PlayerChatted:InvokeServer({ ID = cashierId, Character = "name", Name = "name", Dialog = "Dialog" }, "ConfirmPurchase")
-						end)
-						pause(0.02)
-						local left = 0
-						for _, entry in ipairs(placed) do
-							if entry.obj.Parent ~= workspace.PlayerModels then left += 1 end
-						end
-						if left > 0 and tick() - lastReposition > 0.8 then
-							for _, entry in ipairs(placed) do
-								if entry.obj.Parent ~= workspace.PlayerModels then
-									pcall(function()
-										ClientIsDragging:FireServer(entry.obj)
-										entry.obj:PivotTo(entry.cf)
-									end)
-								end
-							end
-							lastReposition = tick()
-						end
-					until left == 0 or not alive(token) or tick() > deadline
-					for _, entry in ipairs(placed) do
-						if entry.obj.Parent == workspace.PlayerModels then
-							table.insert(purchased, entry.obj)
-						else
-							skip(entry.obj)
-						end
-					end
-				end
-				if not alive(token) then break end
-
-				-- 4) truck back where it was, out of the seat, then deliver (and open) each bought item
-				setStage("returning the truck")
-				pcall(function() moveTruck(truck, seat, truckHomeCF.Position + rot * offsetLocal, offsetLocal, rot) end)
-				pause(0.1)
-				leaveSeat()
-				local root = getRoot()
-				if root then root.CFrame = home end
-				pause(0.1)
-				for _, obj in ipairs(purchased) do
-					if not alive(token) then break end
-					local main = obj:FindFirstChild("Main")
-					if main then deliver(token, obj, main, home, itemId, shouldOpen) end
-					got += 1
-					removeFromRegistry(obj)
-					bought = got
-					renderProgress()
-					Hud.progress(nil, got, count)
-				end
-
-				if #purchased == 0 then
-					failures += 1
-					if failures >= 5 then reason = "Truck purchases keep failing (check truck / ID / money)" break end
-				else
-					failures = 0
-				end
-			end
-			return got, reason
-		end
-
-		local function autoBuy(token, folderName, itemId, count, shouldOpen, cashierId, truckSeat)
-			local root = getRoot()
-			if not root then return 0, "No character" end
-			local home = root.CFrame
-			local got, failures, reason = 0, 0, nil
-
-			local function skip(obj)
-				badItems[obj] = true
-				removeFromRegistry(obj)
-			end
-
-			if truckSeat then
-				local ok, g, r = pcall(truckBuy, token, folderName, itemId, count, shouldOpen, cashierId, home, truckSeat)
-				leaveSeat()
-				root = getRoot()
-				if root then root.CFrame = home end
-				if not ok then
-					warn("[MANITU AutoBuy] truck buy error: " .. tostring(g))
-					return bought, "Truck buy error (see console)"
-				end
-				return g, r
-			end
-
-			while got < count and alive(token) do
-				root = getRoot()
-				if not root then reason = "Character lost" break end
-
-				setStage(("looking for %s (%d/%d)"):format(itemId, got + 1, count))
-				local itemObject
-				local t0 = tick()
-				repeat
-					pause(0.03)
-					itemObject = searchItem(itemId, folderName)
-				until itemObject or not alive(token) or (tick() - t0) > 6
-				if not alive(token) then break end
-				if not itemObject then
-					local names = {}
-					for _, f in ipairs(Stores:GetChildren()) do table.insert(names, f.Name) end
-					warn(("[MANITU AutoBuy] %s not found in Stores.%s. Store folders: %s"):format(itemId, folderName, table.concat(names, ", ")))
-					reason = itemId .. " not found in store"
-					break
-				end
-
-				local itemMain = itemObject:FindFirstChild("Main") or itemObject:WaitForChild("Main", 2)
-				if not itemMain then
-					warn("[MANITU AutoBuy] item has no Main part, skipping")
-					skip(itemObject)
-					continue
-				end
-
-				local counter
-				local t1 = tick()
-				repeat pause(0.02); counter = getCounter(itemMain) until counter or (tick() - t1) > 4
-				if not counter then
-					warn("[MANITU AutoBuy] no counter within 200 studs of the item, skipping")
-					skip(itemObject)
-					continue
-				end
-
-				-- take ownership of the item
-				setStage("going to the item")
-				root.CFrame = itemMain.CFrame
-				pause(0.05)
-				local lastInteraction = itemObject:FindFirstChild("Owner") and itemObject.Owner:FindFirstChild("LastInteraction")
-				if lastInteraction then
-					local lastVal, grabStart = lastInteraction.Value, tick()
-					repeat
-						pause(0.02)
-						ClientIsDragging:FireServer(itemObject)
-						if (root.Position - itemMain.Position).Magnitude > 15 then
-							root.CFrame = itemMain.CFrame
-							pause(0.04)
-						end
-					until lastInteraction.Value > lastVal or (tick() - grabStart) > 1.5 or not alive(token)
-				else
-					for _ = 1, 15 do
-						ClientIsDragging:FireServer(itemObject)
-						pause(0.02)
-					end
-				end
-				if not alive(token) then break end
-
-				-- put it on the counter
-				setStage("moving it to the counter")
-				local counterPos = CFrame.new(counter.Position + Vector3.new(0, itemMain.Size.Y, 0.5))
-				for _ = 1, 8 do
-					pcall(function()
-						ClientIsDragging:FireServer(itemObject)
-						itemObject:PivotTo(counterPos)
-					end)
-					pause(0.02)
-				end
-
-				-- confirm the purchase; fixed 8 s deadline per item
-				setStage("paying")
-				local deadline, lastReposition, purchased = tick() + 15, tick(), false
-				repeat
-					pcall(function()
-						PlayerChatted:InvokeServer({ ID = cashierId, Character = "name", Name = "name", Dialog = "Dialog" }, "ConfirmPurchase")
-					end)
-					pause(0.02)
-					if tick() - lastReposition > 0.8 then
-						pcall(function()
-							ClientIsDragging:FireServer(itemObject)
-							itemObject:PivotTo(counterPos)
-						end)
-						lastReposition = tick()
-					end
-					purchased = itemObject.Parent == workspace.PlayerModels
-				until purchased or not alive(token) or tick() > deadline
-				if not alive(token) then break end
-
-				if not purchased then
-					warn("[MANITU AutoBuy] purchase did not go through (wrong cashier ID, not enough money, or item not on the counter)")
-					skip(itemObject)
-					failures += 1
-					if failures >= 5 then reason = "Purchase keeps timing out (check ID / money)" break end
-					continue
-				end
-				failures = 0
-
-				deliver(token, itemObject, itemMain, home, itemId, shouldOpen)
-				got += 1
-				removeFromRegistry(itemObject)
-				bought = got
-				renderProgress()
-				Hud.progress(nil, got, count)
-			end
-
-			root = getRoot()
-			if root then root.CFrame = home end
-			return got, reason
+			emit("Autobuy.ItemSelected", entry)
 		end
 
 		startClicked = function()
 			if buying then return end
-			if not ready then
-				setMessage("Game data is not loaded (see console)", T.red, 3)
-				render()
-				return
-			end
-			if loopBusy then
-				setMessage("Previous run is still stopping, try again", T.amber, 2.5)
-				render()
-				return
-			end
-			if not storeInfo then
-				setMessage(E("\u{26A0}\u{FE0F}", "Select a store first"), T.amber, 2.5)
-				render()
-				return
+			if not storeName then
+				setMessage(E("\u{26A0}\u{FE0F}", "Select a store first"), "amber", 2.5)
+				return render()
 			end
 			if not item then
-				setMessage(E("\u{26A0}\u{FE0F}", "Select an item first"), T.amber, 2.5)
-				render()
-				return
-			end
-			local truckSeat = nil
-			if truckMode then
-				local humanoid = myHumanoid()
-				truckSeat = humanoid and humanoid.SeatPart
-				if not truckSeat and Truck.seat and Truck.seat.Parent then -- you stepped out after picking: sit back in
-					if Truck.sit(Truck.seat) then truckSeat = Truck.seat end
-				end
-				if not truckSeat then
-					setMessage(E("\u{26A0}\u{FE0F}", "Click a truck first (Truck Buy is on)"), T.amber, 3)
-					render()
-					return
-				end
-				Truck.stopPicking()
+				setMessage(E("\u{26A0}\u{FE0F}", "Select an item first"), "amber", 2.5)
+				return render()
 			end
 			clearMessage()
-			runToken += 1
-			local token = runToken
-			badItems = {}
-			stage = "starting"
-			local info, chosen, count, shouldOpen, useTruck = storeInfo, item, amount, openBox, truckSeat ~= nil
-			buying, total, bought, progressShown = true, count, 0, true
-			loopBusy = true
-			render()
-			task.spawn(function()
-				local ok, got, reason = pcall(function()
-					-- the bar shows right away, even while the cashier ID is still being collected
-					print("[MANITU AutoBuy] showing progress bar")
-					Hud.begin((useTruck and "autobuytruck@" or "autobuy@") .. tostring(buySpeed), ("AutoBuy %s x%d"):format(chosen.name, count), count) -- ETA memory is kept per speed
-					if not CashierIDsByName[info.cashier] then
-						library:Notify("AutoBuy", "Collecting ID for " .. info.cashier .. "...")
-						setStage("getting " .. info.cashier .. "'s ID")
-						collectID(info.cashier)
-					end
-					if not alive(token) then return 0, nil end
-					if not CashierIDsByName[info.cashier] then return 0, "Need ID for " .. info.name end
-					-- restart the clock after the ID step, so the ETA measures buying only
-					local estimate = Hud.restartClock()
-					if estimate then
-						library:Notify("AutoBuy", ("Estimated time: ~%s (from your last run)"):format(Hud.fmt(estimate)))
-					end
-					return autoBuy(token, info.folder, chosen.name, count, shouldOpen, CashierIDsByName[info.cashier], truckSeat)
-				end)
-				loopBusy = false
-				stage = nil
-				if not alive(token) then return end -- stopped or hub closed: Stop already finished the HUD
-				if useTruck then Truck.off() end -- the buy is over (done, stopped early or failed): Truck Buy turns itself off
-				buying = false
-				if not ok then
-					warn("[MANITU AutoBuy] " .. tostring(got))
-					setMessage("AutoBuy error, see console", T.red, 4)
-					Hud.finish("AutoBuy error (see console)")
-				elseif got >= count then
-					setMessage(E("\u{2705}", ("Done! Bought %d/%d"):format(got, count)), T.green)
-					Hud.finish(("AutoBuy done: %d/%d"):format(got, count))
-				else
-					setMessage(("%s (%d/%d bought)"):format(reason or "Stopped early", got, count), T.red, 5)
-					Hud.finish(("AutoBuy stopped: %s (%d/%d)"):format(reason or "early", got, count))
-				end
-				render()
-			end)
+			emit("Autobuy.StartAutoBuy", storeName, item, amount)
 		end
 
 		stopClicked = function()
-			cancelRun()
-			Truck.off()
-			Hud.finish("AutoBuy stopped")
-			setMessage(E("\u{1F6D1}", "Stopped"), T.red)
+			emit("Autobuy.StopAutoBuy")
+		end
+
+		---------------------------------------------------------------- display hooks (called by the main script)
+		UI.Display.AutobuyStores = function(names)
+			storeDropdown:SetList(names)
+			if storeStyle then storeStyle.repaint() end
+		end
+
+		UI.Display.AutobuyItems = function(list)
+			item, selectedRow = nil, nil
+			rowMap = {}
+			local rows = {}
+			for _, product in ipairs(list) do
+				local row = rowText(product)
+				rows[#rows + 1] = row
+				rowMap[row] = product
+			end
+			itemDropdown:SetList(rows)
+			if itemStyle then
+				itemStyle.field.Text = "Select"
+				itemStyle.repaint()
+			end
+			library.flags["Select Item"] = nil
 			render()
 		end
 
-		-- hub closed: stop any running loop so it walks you home instead of continuing
-		library:OnShutdown(function() runToken += 1 end)
+		UI.Display.AutobuyState = function(state)
+			buying = state.buying == true
+			stage = state.stage
+			if buying and state.total then runTotal = state.total end
+			render()
+		end
+
+		UI.Display.AutobuyMessage = function(text, tone, seconds)
+			if text then setMessage(text, tone, seconds) else clearMessage() end
+			render()
+		end
+
+		UI.Display.AutobuyTruckBuy = function(enabled)
+			if truckToggle then truckToggle:Set(enabled == true, true) end
+		end
 
 		render()
 		K.finishBuild()
