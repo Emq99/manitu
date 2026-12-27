@@ -4768,7 +4768,7 @@ local function setFlyActive(active)
 	onFlyActiveChanged(active)
 end
 local fly = movement:SettingToggle({
-	name = "Fly", icon = "☁", keybind = "Q", -- the key badge is wired up below
+	name = "Fly", icon = "☁", keybind = "Q", default = true, -- the key badge is wired up below
 	callback = function(enabled) -- main switch: turning it OFF also stops flying
 		if not enabled then setFlyActive(false) end
 		refreshFlyKey()
