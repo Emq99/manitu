@@ -7656,7 +7656,8 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 		actionSection:Button(STOP_TEXT, function() stopClicked() end)
 		startColor = K.makeColorButton(findButton(actionFrame, START_TEXT), PAL.green)
 		K.makeColorButton(findButton(actionFrame, STOP_TEXT), PAL.red)
-		setProgress = actionFrame and K.makeProgressCard(actionFrame, "BuyProgress", "Progress", "bought") or function() end
+		-- The in-tab progress card was removed: progress now shows only on the shared HUD bar (with the logo).
+		setProgress = function() end
 
 		---------------------------------------------------------------- derived status
 		local function statusInfo()
@@ -7940,7 +7941,7 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 				local ok, got, reason = pcall(function()
 					-- the bar shows right away, even while the cashier ID is still being collected
 					print("[MANITU AutoBuy] showing progress bar")
-					Hud.begin("autobuy", ("AutoBuy %s x%d"):format(chosen.name, count), count)
+					Hud.begin("autobuy@" .. tostring(buySpeed), ("AutoBuy %s x%d"):format(chosen.name, count), count) -- ETA memory is kept per speed
 					if not CashierIDsByName[info.cashier] then
 						library:Notify("AutoBuy", "Collecting ID for " .. info.cashier .. "...")
 						setStage("getting " .. info.cashier .. "'s ID")
