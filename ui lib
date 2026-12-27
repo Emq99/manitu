@@ -7865,10 +7865,9 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 
 		---------------------------------------------------------------- truck buying
 		-- UNVERIFIED game assumptions (nothing in the files you gave me confirms them):
-		--   * your truck is a model in workspace.PlayerModels, owned by you, containing a VehicleSeat
+		--   * the truck is the vehicle you are sitting in when you press Start; it is a model in workspace.PlayerModels
 		--   * one ConfirmPurchase buys every item that sits on the counter
 		--   * the truck touching an unowned item gives you network ownership of it
-		local TRUCK_NAME_PATTERNS = { "truck", "pickup" } -- matched against ItemName / model name ("Pickup1" is the store's pickup)
 		local TRUCK_BED_PART_NAME = nil -- exact bed part name if you know it; nil = a part with "bed" in its name, else the whole truck
 		local TRUCK_LIFT = 0 -- studs the bed centre sits above each item while picking up (UNCALIBRATED)
 		local TRUCK_PICKUP_WAIT = 0.35 -- seconds the truck stays on each item so it gets ownership (UNCALIBRATED, scaled by Buy Speed)
@@ -7878,28 +7877,15 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 			return character and character:FindFirstChildOfClass("Humanoid")
 		end
 
-		local function findTruck()
+		-- the top-level model in workspace.PlayerModels that holds the seat you are sitting in
+		local function truckOfSeat(seat)
 			local folder = workspace:FindFirstChild("PlayerModels")
-			if not folder then return nil end
-			local fallback, fallbackSeat
-			for _, model in ipairs(folder:GetChildren()) do
-				local owner = model:FindFirstChild("Owner")
-				if model:IsA("Model") and owner and owner.Value == player then
-					local seat = model:FindFirstChildWhichIsA("VehicleSeat", true)
-					if seat then
-						local itemName = model:FindFirstChild("ItemName")
-						local label = (itemName and tostring(itemName.Value) or model.Name):lower()
-						for _, pattern in ipairs(TRUCK_NAME_PATTERNS) do
-							if label:find(pattern, 1, true) then return model, seat end
-						end
-						if not fallback then fallback, fallbackSeat = model, seat end
-					end
-				end
-			end
-			if fallback then
-				warn("[MANITU AutoBuy] no truck matched TRUCK_NAME_PATTERNS, using your vehicle: " .. fallback.Name)
-			end
-			return fallback, fallbackSeat
+			local node = seat
+			while node and node.Parent ~= folder do node = node.Parent end
+			if not (folder and node and node:IsA("Model")) then return nil, "The seat you are in is not one of your placed items" end
+			local owner = node:FindFirstChild("Owner")
+			if owner and owner.Value ~= player then return nil, "That truck is not yours" end
+			return node
 		end
 
 		local function sitInTruck(seat, token)
@@ -7994,8 +7980,10 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 
 		-- Sit in the truck, drive its bed through several store items so you get ownership of all of them, put them on
 		-- the counter together, pay once, then bring them home (and open them) one by one. Repeats until count is bought.
-		local function truckBuy(token, folderName, itemId, count, shouldOpen, cashierId, home)
+		local function truckBuy(token, folderName, itemId, count, shouldOpen, cashierId, home, seat)
 			local got, failures, reason = 0, 0, nil
+			local truck, truckError = truckOfSeat(seat)
+			if not truck then return 0, truckError end
 			local function skip(obj)
 				badItems[obj] = true
 				removeFromRegistry(obj)
@@ -8024,11 +8012,10 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 					continue
 				end
 
-				local truck, seat = findTruck()
-				if not truck then reason = "No truck found (needs your own truck with a VehicleSeat)" break end
+				if not truck.Parent or not seat.Parent then reason = "The truck is gone" break end
 				local truckHomeCF = truck:GetPivot()
 
-				setStage("getting in the truck")
+				setStage("sitting in your truck")
 				if not sitInTruck(seat, token) then
 					if alive(token) then reason = "Could not sit in the truck" end
 					break
@@ -8142,7 +8129,7 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 			return got, reason
 		end
 
-		local function autoBuy(token, folderName, itemId, count, shouldOpen, cashierId, useTruck)
+		local function autoBuy(token, folderName, itemId, count, shouldOpen, cashierId, truckSeat)
 			local root = getRoot()
 			if not root then return 0, "No character" end
 			local home = root.CFrame
@@ -8153,8 +8140,8 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 				removeFromRegistry(obj)
 			end
 
-			if useTruck then
-				local ok, g, r = pcall(truckBuy, token, folderName, itemId, count, shouldOpen, cashierId, home)
+			if truckSeat then
+				local ok, g, r = pcall(truckBuy, token, folderName, itemId, count, shouldOpen, cashierId, home, truckSeat)
 				leaveSeat()
 				root = getRoot()
 				if root then root.CFrame = home end
@@ -8298,12 +8285,22 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 				render()
 				return
 			end
+			local truckSeat = nil
+			if truckMode then
+				local humanoid = myHumanoid()
+				truckSeat = humanoid and humanoid.SeatPart
+				if not truckSeat then
+					setMessage(E("\u{26A0}\u{FE0F}", "Sit in the truck you want to use first"), T.amber, 3)
+					render()
+					return
+				end
+			end
 			clearMessage()
 			runToken += 1
 			local token = runToken
 			badItems = {}
 			stage = "starting"
-			local info, chosen, count, shouldOpen, useTruck = storeInfo, item, amount, openBox, truckMode
+			local info, chosen, count, shouldOpen, useTruck = storeInfo, item, amount, openBox, truckSeat ~= nil
 			buying, total, bought, progressShown = true, count, 0, true
 			loopBusy = true
 			render()
@@ -8324,7 +8321,7 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 					if estimate then
 						library:Notify("AutoBuy", ("Estimated time: ~%s (from your last run)"):format(Hud.fmt(estimate)))
 					end
-					return autoBuy(token, info.folder, chosen.name, count, shouldOpen, CashierIDsByName[info.cashier], useTruck)
+					return autoBuy(token, info.folder, chosen.name, count, shouldOpen, CashierIDsByName[info.cashier], truckSeat)
 				end)
 				loopBusy = false
 				stage = nil
