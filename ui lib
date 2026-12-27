@@ -462,7 +462,8 @@ function library:Create(id)
 
 	 local panel=Instance.new("Frame"); panel.Name="AvatarView"; panel.Parent=Main
 	 panel.BackgroundColor3=theme.secondary; panel.BorderSizePixel=0
-	 panel.AnchorPoint=Vector2.new(.5,.5); panel.Position=UDim2.fromOffset(489,250)
+	 local PANEL_HOME=UDim2.fromOffset(-150,245) -- left of the window, vertically centred
+	 panel.AnchorPoint=Vector2.new(.5,.5); panel.Position=PANEL_HOME
 	 panel.Size=UDim2.fromOffset(280,410); panel.Visible=false; panel.ZIndex=22
 	 rounded(panel,14); outline(panel)
 
@@ -534,14 +535,40 @@ function library:Create(id)
 	 end)
 	 connect(UIS.InputEnded,function(i) if av.dragging and isPress(i) then av.dragging=false end end)
 
+	 -- Move the whole panel by its title bar (the X button stays clickable; the model area still rotates).
+	 local handle=Instance.new("TextButton"); handle.Name="DragBar"; handle.Parent=panel
+	 handle.BackgroundTransparency=1; handle.Text=""; handle.AutoButtonColor=false
+	 handle.Size=UDim2.new(1,-44,0,42); handle.ZIndex=5
+	 local moving,moveStart,moveFrom=false,nil,nil
+	 handle.InputBegan:Connect(function(i)
+	  if isPress(i) then moving=true; moveStart=i.Position; moveFrom=panel.Position end
+	 end)
+	 connect(UIS.InputChanged,function(i)
+	  if moving and (i.UserInputType==Enum.UserInputType.MouseMovement or i.UserInputType==Enum.UserInputType.Touch) then
+	   local d=(i.Position-moveStart)/uiScale.Scale
+	   panel.Position=UDim2.new(moveFrom.X.Scale,moveFrom.X.Offset+d.X,moveFrom.Y.Scale,moveFrom.Y.Offset+d.Y)
+	  end
+	 end)
+	 connect(UIS.InputEnded,function(i) if moving and isPress(i) then moving=false end end)
+
 	 function library:SetAvatarView(open)
 	  if library.destroyed then return end
 	  if open then
 	   if not build() then library:Notify("Avatar","Your character is not loaded yet.") return end
 	   library:SelectPage("Home")
+	   moving=false
+	   panel.Position=PANEL_HOME
 	   panel.Visible=true; av.open=true; startSpin()
+	   task.spawn(function()
+	    task.wait() -- let the layout update so AbsolutePosition is current
+	    if library.destroyed or not av.open then return end
+	    local x=panel.AbsolutePosition.X
+	    if x<4 then -- not enough room left of the window: slide it in (it then overlaps the window)
+	     panel.Position=UDim2.fromOffset(PANEL_HOME.X.Offset+(4-x)/uiScale.Scale,PANEL_HOME.Y.Offset)
+	    end
+	   end)
 	  else
-	   av.open=false; av.dragging=false; panel.Visible=false; stopSpin()
+	   av.open=false; av.dragging=false; moving=false; panel.Visible=false; stopSpin()
 	   if av.model then av.model:Destroy(); av.model=nil end
 	  end
 	 end
