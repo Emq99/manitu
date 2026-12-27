@@ -4774,6 +4774,8 @@ local fly = movement:SettingToggle({
 		refreshFlyKey()
 	end,
 })
+-- lets other scripts (the mobile Fly button) press the Fly key: does nothing while the main switch is off
+UI.ToggleFly = function() if fly:Get() then setFlyActive(not flyActive) end end
 do -- key badge: click it to rebind, and it follows the main switch
 	local UserInputService = game:GetService("UserInputService")
 	local KEY_NAMES = {
