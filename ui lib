@@ -7755,7 +7755,7 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 
 		-- Axes are bought but never opened. UNVERIFIED: matched by item name only (no axe data exists in this file).
 		-- If an axe is still opened, add its exact store item name here.
-		local AXE_NAME_PATTERNS = { "axe", "hatchet" }
+		local AXE_NAME_PATTERNS = {} -- empty: axes are opened too. Put { "axe", "hatchet" } back to skip them.
 		local function isAxeItem(id)
 			local lowered = tostring(id):lower()
 			for _, pattern in ipairs(AXE_NAME_PATTERNS) do
@@ -7874,25 +7874,62 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 				failures = 0
 
 				setStage("bringing it home")
-				itemObject:PivotTo(CFrame.new(home.Position))
-				pause(0.04)
-				if shouldOpen and not isAxeItem(itemId) then
-					-- stand at the drop-off position first, keep the box owned, then open; retry until the box is gone
-					setStage("teleporting to open the box")
+				local willOpen = shouldOpen and not isAxeItem(itemId)
+				if not willOpen then
+					itemObject:PivotTo(CFrame.new(home.Position))
+					pause(0.04)
+				else
+					-- 1) stand at the drop-off, 2) hold ownership and pivot the box there until it really arrived,
+					-- 3) only then open it, 4) the loop moves on to the next purchase
+					local dropCF = CFrame.new(home.Position)
 					root = getRoot()
 					if root then root.CFrame = CFrame.new(home.Position + Vector3.new(0, 3, 0)) end
-					pause(0.1)
-					local opened = false
-					for attempt = 1, 6 do
-						if not itemObject.Parent then opened = true break end
-						pcall(function()
-							ClientIsDragging:FireServer(itemObject)
-							ClientInteracted:FireServer(itemObject, "Open box")
-						end)
-						task.wait(0.12)
-						if not itemObject.Parent or not itemObject:IsDescendantOf(workspace) then opened = true break end
+					pause(0.05)
+					local function boxGone()
+						return not itemObject.Parent or not itemObject:IsDescendantOf(workspace)
 					end
-					if not opened then warn("[MANITU AutoBuy] box did not open for " .. tostring(itemId)) end
+					local function boxAtHome()
+						return boxGone() or (itemMain.Parent ~= nil and (itemMain.Position - dropCF.Position).Magnitude <= 15)
+					end
+					local arrived = false
+					for _ = 1, 3 do
+						for _ = 1, 5 do -- ownership burst
+							pcall(function() ClientIsDragging:FireServer(itemObject) end)
+							pause(0.01)
+						end
+						for _ = 1, 25 do
+							if not alive(token) or boxGone() then break end
+							pcall(function()
+								ClientIsDragging:FireServer(itemObject)
+								itemMain.AssemblyLinearVelocity = Vector3.zero
+								itemObject:PivotTo(dropCF)
+							end)
+							pause(0.02)
+						end
+						if not alive(token) then break end
+						if boxAtHome() then arrived = true break end
+					end
+					if alive(token) then
+						if not arrived then
+							warn("[MANITU AutoBuy] the box did not reach the drop-off, not opening it: " .. tostring(itemId))
+						elseif not boxGone() then
+							setStage("opening the box")
+							local opened = false
+							for _ = 1, 8 do
+								if not alive(token) then break end
+								pcall(function()
+									ClientIsDragging:FireServer(itemObject)
+									itemObject:PivotTo(dropCF)
+									ClientInteracted:FireServer(itemObject, "Open box")
+								end)
+								task.wait(0.12) -- server time, deliberately not scaled by the speed slider
+								if boxGone() then opened = true break end
+							end
+							if not opened and alive(token) then
+								warn("[MANITU AutoBuy] box did not open for " .. tostring(itemId))
+							end
+						end
+					end
 				end
 				got += 1
 				removeFromRegistry(itemObject)
