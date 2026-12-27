@@ -104,6 +104,14 @@ local function changetab(info)
  library.currenttab={holder,button}
 end
 
+-- While a finger drags a slider / colour picker, the tab's scrolling frame must not scroll too.
+local function holdScroll(on)
+	local tab = library.currenttab
+	if tab and tab[1] and tab[1].Parent then
+		tab[1].ScrollingEnabled = not on and not library.locked
+	end
+end
+
 local function drag(frame, hold) -- Skidded from Kiriot or Wally ~V3rmillion~
 	if not hold then
 		hold = frame
@@ -120,9 +128,10 @@ local function drag(frame, hold) -- Skidded from Kiriot or Wally ~V3rmillion~
 	end
 
 	hold.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			dragging = true
 			dragStart = input.Position
+			if input.UserInputType == Enum.UserInputType.Touch then dragInput = input end
 			startPos = frame.Position
 
 			input.Changed:Connect(function()
@@ -193,9 +202,11 @@ function library:Create(id)
 	local uiScale=Instance.new("UIScale"); uiScale.Parent=Main
 	local camera=workspace.CurrentCamera
 	local function fit()
+	 camera=workspace.CurrentCamera or camera
 	 if camera then
 	  local v=camera.ViewportSize
-	  uiScale.Scale=math.max(.15,math.min(1,(v.X-20)/760,(v.Y-45)/490))
+	  local inset=game:GetService("GuiService"):GetGuiInset()
+	  uiScale.Scale=math.max(.15,math.min(1,(v.X-16)/760,(v.Y-inset.Y-10)/490))
 	 end
 	end
 	fit()
@@ -810,6 +821,8 @@ function library:Create(id)
 		for _, connection in ipairs(connections) do connection:Disconnect() end
 		table.clear(connections)
 		if Silent.Parent then Silent:Destroy() end
+		if library._toggleGui then pcall(function() library._toggleGui:Destroy() end); library._toggleGui = nil end
+		library._onVisibility = nil
 		library.currenttab = nil
 	end
 
@@ -817,7 +830,116 @@ function library:Create(id)
 	function library:HideUi()
 		active = not active
 		Silent.Enabled = active and true or false
+		if library._onVisibility then pcall(library._onVisibility, active) end
 	end
+
+	-- Floating open/close button with the MANITU logo. Tap = show/hide the hub, hold and drag = move the button.
+	-- Shown on touch devices. Set library.ShowToggleButton = true before library:Create() to force it on PC,
+	-- or = false to never show it.
+	do
+		local UIS = game:GetService("UserInputService")
+		local forced = library.ShowToggleButton
+		if (forced == nil and UIS.TouchEnabled) or forced == true then
+			local PURPLE = Color3.fromRGB(165, 139, 255)
+			local stale = SetParent():FindFirstChild("MANITU_Toggle")
+			if stale then stale:Destroy() end
+
+			local gui = Instance.new("ScreenGui")
+			gui.Name = "MANITU_Toggle"
+			gui.ResetOnSpawn = false
+			gui.DisplayOrder = 1000002
+			gui.IgnoreGuiInset = true
+			gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+			pcall(function() gui.ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets end) -- stay out of notches / rounded corners
+			gui.Parent = SetParent()
+			library._toggleGui = gui
+
+			local function buttonSize()
+				local cam = workspace.CurrentCamera
+				local v = cam and cam.ViewportSize or Vector2.new(800, 400)
+				return math.clamp(math.floor(v.Y * 0.13), 38, 52)
+			end
+
+			local size = buttonSize()
+			local btn = Instance.new("Frame")
+			btn.Name = "Button"
+			btn.AnchorPoint = Vector2.zero
+			btn.Position = UDim2.fromOffset(14, 56) -- left edge, below Roblox's own top-left buttons
+			btn.Size = UDim2.fromOffset(size, size)
+			btn.BackgroundColor3 = theme.secondary
+			btn.BorderSizePixel = 0
+			btn.Parent = gui
+			local corner = Instance.new("UICorner")
+			corner.CornerRadius = UDim.new(0.3, 0)
+			corner.Parent = btn
+			local stroke = Instance.new("UIStroke")
+			stroke.Color = PURPLE
+			stroke.Thickness = 1.5
+			stroke.Parent = btn
+
+			local mark = Logo:Clone()
+			mark.Name = "Mark"
+			mark.AnchorPoint = Vector2.new(0.5, 0.5)
+			mark.Position = UDim2.fromScale(0.5, 0.5)
+			mark.Size = UDim2.fromScale(0.62, 0.62)
+			mark.Parent = btn
+
+			local hit = Instance.new("TextButton")
+			hit.Name = "Hit"
+			hit.BackgroundTransparency = 1
+			hit.Text = ""
+			hit.AutoButtonColor = false
+			hit.Size = UDim2.fromScale(1, 1)
+			hit.ZIndex = 5
+			hit.Parent = btn
+
+			local function place(x, y)
+				local area = gui.AbsoluteSize
+				x = math.clamp(x, 4, math.max(4, area.X - btn.AbsoluteSize.X - 4))
+				y = math.clamp(y, 4, math.max(4, area.Y - btn.AbsoluteSize.Y - 4))
+				btn.Position = UDim2.fromOffset(x, y)
+			end
+
+			local pressInput, pressStart, pressPos, moved = nil, nil, nil, false
+			hit.InputBegan:Connect(function(input)
+				if pressInput then return end
+				if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+					pressInput, pressStart, pressPos, moved = input, input.Position, btn.AbsolutePosition, false
+				end
+			end)
+			connect(UIS.InputChanged, function(input)
+				if not pressInput then return end
+				local isMouseMove = input.UserInputType == Enum.UserInputType.MouseMovement
+				if input ~= pressInput and not (isMouseMove and pressInput.UserInputType == Enum.UserInputType.MouseButton1) then return end
+				local d = input.Position - pressStart
+				if not moved and Vector2.new(d.X, d.Y).Magnitude < 10 then return end -- a small wobble is still a tap
+				moved = true
+				place(pressPos.X + d.X, pressPos.Y + d.Y)
+			end)
+			connect(UIS.InputEnded, function(input)
+				if input ~= pressInput then return end
+				pressInput = nil
+				if not moved then library:HideUi() end
+			end)
+
+			-- the button's look follows the hub: bright ring while the hub is open, dim while it is hidden
+			library._onVisibility = function(open)
+				stroke.Transparency = open and 0 or 0.6
+				mark.ImageTransparency = 0
+			end
+			library._onVisibility(active)
+
+			local camera = workspace.CurrentCamera
+			if camera then
+				connect(camera:GetPropertyChangedSignal("ViewportSize"), function()
+					local newSize = buttonSize()
+					btn.Size = UDim2.fromOffset(newSize, newSize)
+					place(btn.AbsolutePosition.X, btn.AbsolutePosition.Y)
+				end)
+			end
+		end
+	end
+
 
 	function library:SelectPage(pagename)
 		local FTab
@@ -1639,8 +1761,9 @@ function library:Create(id)
 				local funcs = {}
 
 				local sizeTween
-				funcs.Set = function(self,value)
-					local percent = (mouse.X - Bar.AbsolutePosition.X) / Bar.AbsoluteSize.X
+				funcs.Set = function(self,value,pointer)
+					local pointerX = pointer and pointer.Position.X or mouse.X
+					local percent = (pointerX - Bar.AbsolutePosition.X) / Bar.AbsoluteSize.X
 					if value then
 						percent = (value - min) / (max - min)
 					end
@@ -1665,25 +1788,30 @@ function library:Create(id)
 					["-"] = true
 				}
 
+				local dragTouch
 				Slider.InputBegan:Connect(function(input)
 					if library.locked then return end
-					if input.UserInputType == Enum.UserInputType.MouseButton1 then
-						funcs:Set()
+					local isTouch = input.UserInputType == Enum.UserInputType.Touch
+					if input.UserInputType == Enum.UserInputType.MouseButton1 or isTouch then
+						dragTouch = isTouch and input or nil
+						funcs:Set(nil, dragTouch)
 						dragging = true
+						if isTouch then holdScroll(true) end
 					end
 				end)
 
 				connect(game:GetService("UserInputService").InputEnded,function(input)
 					if library.locked then return end
-					if dragging and input.UserInputType == Enum.UserInputType.MouseButton1 then
+					if dragging and (input.UserInputType == Enum.UserInputType.MouseButton1 or (dragTouch and input == dragTouch)) then
 						dragging = false
+						if dragTouch then dragTouch = nil; holdScroll(false) end
 					end
 				end)
 
 				connect(game:GetService("UserInputService").InputChanged,function(input)
 					if library.locked then return end
-					if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
-						funcs:Set()
+					if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or (dragTouch and input == dragTouch)) then
+						funcs:Set(nil, dragTouch)
 					end
 				end)
 
@@ -2501,20 +2629,22 @@ function library:Create(id)
 				end
 
 				huef.InputBegan:Connect(function(input)
-					if input.UserInputType == Enum.UserInputType.MouseButton1 then
+					if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 						slidingHue = true
+						holdScroll(true)
 						updatehue(input)
 					end
 				end)
 
 				huef.InputEnded:Connect(function(input)
-					if input.UserInputType == Enum.UserInputType.MouseButton1 then
+					if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 						slidingHue = false
+						holdScroll(false)
 					end
 				end)
 
 				connect(game:GetService("UserInputService").InputChanged,function(input)
-					if input.UserInputType == Enum.UserInputType.MouseMovement then
+					if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
 						if slidingHue then
 							updatehue(input)
 						end
@@ -2544,20 +2674,22 @@ function library:Create(id)
 				end
 
 				saturation.InputBegan:Connect(function(input)
-					if input.UserInputType == Enum.UserInputType.MouseButton1 then
+					if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 						slidingSaturation = true
+						holdScroll(true)
 						updatesatval(input)
 					end
 				end)
 
 				saturation.InputEnded:Connect(function(input)
-					if input.UserInputType == Enum.UserInputType.MouseButton1 then
+					if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 						slidingSaturation = false
+						holdScroll(false)
 					end
 				end)
 
 				connect(game:GetService("UserInputService").InputChanged,function(input)
-					if input.UserInputType == Enum.UserInputType.MouseMovement then
+					if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
 						if slidingSaturation then
 							updatesatval(input)
 						end
