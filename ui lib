@@ -4372,7 +4372,7 @@ return {
 		},
 	},
 	Item = {
-		description = "Item selection tools: choose how items are selected, set the teleport speed, and watch the selection status. This tab is a visual preview for now.",
+		description = "Item selection tools: choose how items are selected and set the teleport speed. This tab is a visual preview for now.",
 		features = {
 			{ heading = "Selection" },
 			{ name = "Lasso Selection", icon = "\u{25CC}", description = "Turns lasso selection mode on or off. Visual only for now." },
@@ -4382,13 +4382,7 @@ return {
 			{ heading = "Actions" },
 			{ name = "Teleport Speed", icon = "\u{00BB}", description = "Sets the teleport speed. The slider goes from 1 to 10, the default is 3, and it works with mouse and touch." },
 			{ name = "Teleport Items", icon = "\u{2192}", description = "Shows click feedback only. It does not move anything." },
-			{ name = "Deselect All", icon = "\u{2298}", description = "Resets the selected-item counter and clears the highlighted items in the preview." },
-			{ heading = "Selection Status" },
-			{ name = "Selected Items", icon = "#", description = "A placeholder counter of the items selected in the preview below." },
-			{ name = "Selection Mode", icon = "\u{25C8}", description = "Shows None, or the modes that are on, such as Lasso + Click." },
-			{ name = "Group, Lasso and Click", icon = "\u{25A0}", description = "Three ON / OFF cards that follow the toggles above." },
-			{ heading = "Lasso Preview" },
-			{ name = "Selection Box", icon = "\u{25A6}", description = "A demo rectangle that represents lasso mode. While a mode is on, click the placeholder items to see the counter change; Group Selection picks a whole row. It never touches the game." },
+			{ name = "Deselect All", icon = "\u{2298}", description = "Clears the current item selection." },
 		},
 	},
 
@@ -6078,8 +6072,7 @@ do
 	-- dragging, remotes, highlights, SelectionBoxes or workspace access). Every control keeps a local visual state only.
 	-- Connect the real behaviour later inside the on... functions below; each one is called with the new value or
 	-- state. Values are also readable from library.flags["Lasso Selection"], library.flags["Click Selection"],
-	-- library.flags["Group Selection"], library.flags["Teleport Speed"], library.flags["Selected Items"] and
-	-- library.flags["Selection Mode"].
+	-- library.flags["Group Selection"], library.flags["Teleport Speed"] and library.flags["Selection Mode"].
 	do
 		local TweenService = game:GetService("TweenService")
 		local itemTab = ui:CreateTab("Item")
@@ -6102,8 +6095,6 @@ do
 
 		---------------------------------------------------------------- placeholder data (replace later)
 		local DEFAULT_TELEPORT_SPEED = 3
-		local TILE_COUNT = 6 -- placeholder items in the preview; the selected count can only reach this number
-		local TILES_PER_GROUP = 3 -- one row of the preview is one group
 		local TELEPORT_ITEMS_TEXT = "Teleport Items"
 		local DESELECT_ALL_TEXT = "Deselect All"
 
@@ -6213,41 +6204,8 @@ do
 			rounded(card, 10); outlined(card)
 			return card
 		end
-		local function makeIconTile(parent, glyph, x, y)
-			local tile = Instance.new("Frame")
-			tile.Name = "Icon"; tile.Parent = parent; tile.BorderSizePixel = 0
-			tile.Position = UDim2.fromOffset(x, y); tile.Size = UDim2.fromOffset(26, 26)
-			tile.BackgroundColor3 = ITEM_THEME.accent:Lerp(ITEM_THEME.purple, .2)
-			rounded(tile, 8)
-			local glyphLabel = Instance.new("TextLabel")
-			glyphLabel.Name = "Glyph"; glyphLabel.Parent = tile; glyphLabel.BackgroundTransparency = 1
-			glyphLabel.Size = UDim2.fromScale(1, 1); glyphLabel.Font = Enum.Font.GothamBold; glyphLabel.TextSize = 15
-			glyphLabel.TextColor3 = ITEM_THEME.purple; glyphLabel.Text = glyph
-			return tile
-		end
-		-- Compact status row: a caption and an ON / OFF pill (purple when ON, muted grey when OFF).
-		-- Returns a setter: setState(true / false).
-		local function makeStateRow(parent, name, caption)
-			local row = makeCard(parent, name, 34)
-			makeLabel(row, "Caption", caption, 12, 0, 130, 34, Enum.Font.GothamMedium, 12, ITEM_THEME.textcolor)
-			local pill = Instance.new("Frame")
-			pill.Name = "Pill"; pill.Parent = row; pill.BorderSizePixel = 0
-			pill.Position = UDim2.fromOffset(154, 7); pill.Size = UDim2.fromOffset(50, 20)
-			pill.BackgroundColor3 = ITEM_THEME.secondary
-			rounded(pill, 10)
-			local pillStroke = outlined(pill)
-			local pillText = makeLabel(pill, "State", "OFF", 0, 0, 50, 20, Enum.Font.GothamBold, 10, ITEM_THEME.muted, Enum.TextXAlignment.Center)
-			return function(on)
-				pillText.Text = on and "ON" or "OFF"
-				paint(pill, { BackgroundColor3 = on and ITEM_THEME.accent:Lerp(ITEM_THEME.purple, .25) or ITEM_THEME.secondary }, .15)
-				paint(pillStroke, { Color = on and ITEM_THEME.purple or ITEM_THEME.outline }, .15)
-				paint(pillText, { TextColor3 = on and ITEM_THEME.purple or ITEM_THEME.muted }, .15)
-			end
-		end
-
 		---------------------------------------------------------------- local UI state (nothing here reads or changes the game)
 		local modes = { Lasso = false, Click = false, Group = false }
-		local selected = {} -- [tile index] = true, for the placeholder items in the preview
 		local render -- redraws every indicator from the state above; assigned at the end
 
 		local function modeText()
@@ -6260,10 +6218,6 @@ do
 
 		-- Indicators filled in by the sections below.
 		local modeDot, modeValue, modePulse
-		local countValue, modeCardValue
-		local setGroupRow, setLassoRow, setClickRow
-		local chipText, lassoBox, lassoStroke, lassoHandles, lassoPulse
-		local tiles = {}
 
 		---------------------------------------------------------------- SELECTION
 		local selectionSection, selectionFrame = newSection("Selection")
@@ -6312,180 +6266,17 @@ do
 			teleporting = false
 		end)
 		actionSection:Button(DESELECT_ALL_TEXT, function()
-			table.clear(selected)
-			render()
 			onDeselectAll()
 		end)
 		makeInteractive(findButton(actionFrame, TELEPORT_ITEMS_TEXT))
 		makeInteractive(findButton(actionFrame, DESELECT_ALL_TEXT))
 
-		---------------------------------------------------------------- SELECTION STATUS
-		local statusSection, statusFrame = newSection("Selection Status")
-		if statusFrame then
-			local countCard = makeCard(statusFrame, "SelectedItemsCard", 52)
-			makeIconTile(countCard, "#", 10, 13)
-			makeLabel(countCard, "Caption", "Selected Items", 44, 8, 162, 14, Enum.Font.GothamMedium, 11, ITEM_THEME.muted)
-			countValue = makeLabel(countCard, "Value", "0", 44, 24, 162, 20, Enum.Font.GothamBold, 13, ITEM_THEME.textcolor)
-
-			local modeCard = makeCard(statusFrame, "SelectionModeCard", 52)
-			makeIconTile(modeCard, "\u{25C8}", 10, 13)
-			makeLabel(modeCard, "Caption", "Selection Mode", 44, 8, 162, 14, Enum.Font.GothamMedium, 11, ITEM_THEME.muted)
-			modeCardValue = makeLabel(modeCard, "Value", "None", 44, 24, 162, 20, Enum.Font.GothamBold, 13, ITEM_THEME.textcolor)
-
-			setGroupRow = makeStateRow(statusFrame, "GroupSelectionRow", "Group Selection")
-			setLassoRow = makeStateRow(statusFrame, "LassoSelectionRow", "Lasso Selection")
-			setClickRow = makeStateRow(statusFrame, "ClickSelectionRow", "Click Selection")
-		end
-
-		---------------------------------------------------------------- LASSO PREVIEW
-		-- A small demo area. The rectangle only illustrates the lasso mode: it is drawn inside this card, detects nothing
-		-- and never touches the game. The placeholder items can be clicked while a selection mode is on, so the
-		-- selected-item counter has something to count (Group Selection picks a whole row at once).
-		local previewSection, previewFrame = newSection("Lasso Preview")
-		local hintToken = 0
-		local function renderChip()
-			if not chipText then return end
-			chipText.Text = modes.Lasso and "Lasso ON" or "Lasso OFF"
-			paint(chipText, { TextColor3 = modes.Lasso and ITEM_THEME.purple or ITEM_THEME.muted }, .15)
-		end
-		local function showHint()
-			if not chipText then return end
-			hintToken += 1
-			local token = hintToken
-			chipText.Text = "Pick a mode"
-			tween(chipText, { TextColor3 = ITEM_THEME.amber }, .12)
-			task.delay(1.4, function()
-				if token == hintToken and chipText.Parent then renderChip() end
-			end)
-		end
-		local function onTileActivated(index)
-			if not (modes.Lasso or modes.Click or modes.Group) then showHint(); return end
-			if modes.Group then
-				local first = math.floor((index - 1) / TILES_PER_GROUP) * TILES_PER_GROUP + 1
-				local allSelected = true
-				for i = first, first + TILES_PER_GROUP - 1 do
-					if not selected[i] then allSelected = false end
-				end
-				for i = first, first + TILES_PER_GROUP - 1 do
-					selected[i] = (not allSelected) or nil
-				end
-			else
-				selected[index] = (not selected[index]) or nil
-			end
-			render()
-		end
-
-		if previewFrame then
-			local card = makeCard(previewFrame, "LassoPreview", 206)
-			makeLabel(card, "Caption", "Selection Box", 12, 9, 100, 16, Enum.Font.GothamMedium, 11, ITEM_THEME.muted)
-
-			local chip = Instance.new("Frame")
-			chip.Name = "LassoChip"; chip.Parent = card; chip.BorderSizePixel = 0
-			chip.BackgroundColor3 = ITEM_THEME.secondary
-			chip.Position = UDim2.fromOffset(120, 7); chip.Size = UDim2.fromOffset(84, 20)
-			rounded(chip, 10); outlined(chip)
-			chipText = makeLabel(chip, "Text", "", 0, 0, 84, 20, Enum.Font.GothamBold, 10, ITEM_THEME.muted, Enum.TextXAlignment.Center)
-
-			local scene = Instance.new("Frame")
-			scene.Name = "Scene"; scene.Parent = card; scene.BorderSizePixel = 0; scene.ClipsDescendants = true
-			scene.BackgroundColor3 = Color3.new(1, 1, 1)
-			scene.Position = UDim2.fromOffset(10, 34); scene.Size = UDim2.fromOffset(196, 112)
-			rounded(scene, 8); outlined(scene)
-			local sky = Instance.new("UIGradient")
-			sky.Rotation = 90; sky.Color = ColorSequence.new(ITEM_THEME.main, ITEM_THEME.secondary); sky.Parent = scene
-
-			for index = 1, TILE_COUNT do
-				local column = (index - 1) % TILES_PER_GROUP
-				local row = math.floor((index - 1) / TILES_PER_GROUP)
-				local tile = Instance.new("TextButton")
-				tile.Name = "Item" .. index; tile.Parent = scene
-				tile.AutoButtonColor = false; tile.BorderSizePixel = 0
-				tile.Font = Enum.Font.GothamMedium; tile.TextSize = 10; tile.TextColor3 = ITEM_THEME.muted
-				tile.Text = "Item " .. index
-				tile.BackgroundColor3 = ITEM_THEME.accent
-				tile.Position = UDim2.fromOffset(10 + column * 62, 14 + row * 48); tile.Size = UDim2.fromOffset(50, 36)
-				rounded(tile, 8)
-				local stroke = outlined(tile)
-				stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border -- a stroke on a TextButton defaults to outlining its text
-				tiles[index] = { button = tile, stroke = stroke }
-				tile.MouseEnter:Connect(function()
-					if not selected[index] then tween(stroke, { Color = ITEM_THEME.muted }, .1) end
-				end)
-				tile.MouseLeave:Connect(function()
-					if not selected[index] then tween(stroke, { Color = ITEM_THEME.outline }, .1) end
-				end)
-				tile.Activated:Connect(function() onTileActivated(index) end) -- mouse and touch
-			end
-
-			-- The rectangle: thin purple outline, subtle transparent fill, four small corner handles. It sits above the
-			-- items but does not take input (Active stays false), so the items underneath can still be clicked.
-			lassoBox = Instance.new("Frame")
-			lassoBox.Name = "LassoBox"; lassoBox.Parent = scene; lassoBox.BorderSizePixel = 0; lassoBox.Active = false
-			lassoBox.BackgroundColor3 = ITEM_THEME.purple; lassoBox.BackgroundTransparency = .96
-			lassoBox.Position = UDim2.fromOffset(4, 8); lassoBox.Size = UDim2.fromOffset(124, 96)
-			rounded(lassoBox, 4)
-			lassoStroke = Instance.new("UIStroke")
-			lassoStroke.Color = ITEM_THEME.purple; lassoStroke.Thickness = 1; lassoStroke.Transparency = .75; lassoStroke.Parent = lassoBox
-			lassoHandles = {}
-			for _, corner in ipairs({ { 0, 0 }, { 1, 0 }, { 0, 1 }, { 1, 1 } }) do
-				local handle = Instance.new("Frame")
-				handle.Name = "Handle"; handle.Parent = lassoBox; handle.BorderSizePixel = 0; handle.Active = false
-				handle.BackgroundColor3 = ITEM_THEME.purple; handle.BackgroundTransparency = .8
-				handle.Position = UDim2.new(corner[1], -3, corner[2], -3); handle.Size = UDim2.fromOffset(6, 6)
-				rounded(handle, 2)
-				lassoHandles[#lassoHandles + 1] = handle
-			end
-
-			local note = makeLabel(card, "Note", "This box represents Lasso Selection mode: drag a rectangle around items. Visual only.", 12, 152, 192, 46, Enum.Font.GothamMedium, 11, ITEM_THEME.muted)
-			note.TextWrapped = true; note.TextTruncate = Enum.TextTruncate.None; note.TextYAlignment = Enum.TextYAlignment.Top
-		end
-
-		local function renderLasso()
-			if not lassoBox then return end
-			local on = modes.Lasso
-			if lassoPulse then lassoPulse:Cancel(); lassoPulse = nil end
-			paint(lassoStroke, { Transparency = on and 0 or .75 }, .2)
-			for _, handle in ipairs(lassoHandles) do paint(handle, { BackgroundTransparency = on and 0 or .8 }, .2) end
-			if on and library.animations ~= false and not booting then
-				lassoBox.BackgroundTransparency = .9
-				lassoPulse = TweenService:Create(lassoBox, TweenInfo.new(.9, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), { BackgroundTransparency = .8 })
-				lassoPulse:Play()
-			else
-				paint(lassoBox, { BackgroundTransparency = on and .86 or .96 }, .2)
-			end
-		end
-		local function renderTiles()
-			for index, entry in ipairs(tiles) do
-				local picked = selected[index] == true
-				paint(entry.button, {
-					BackgroundColor3 = picked and ITEM_THEME.accent:Lerp(ITEM_THEME.purple, .22) or ITEM_THEME.accent,
-					TextColor3 = picked and ITEM_THEME.purple or ITEM_THEME.muted,
-				}, .12)
-				entry.stroke.Thickness = picked and 2 or 1
-				paint(entry.stroke, { Color = picked and ITEM_THEME.purple or ITEM_THEME.outline }, .12)
-			end
-		end
-
 		---------------------------------------------------------------- render
 		render = function()
-			local count = 0
-			for _ in pairs(selected) do count += 1 end
 			local mode = modeText()
 			local anyMode = mode ~= "None"
-			library.flags["Selected Items"] = count
 			library.flags["Selection Mode"] = mode
 
-			if countValue then
-				countValue.Text = tostring(count)
-				paint(countValue, { TextColor3 = count > 0 and ITEM_THEME.purple or ITEM_THEME.textcolor }, .15)
-			end
-			if modeCardValue then
-				modeCardValue.Text = mode
-				paint(modeCardValue, { TextColor3 = anyMode and ITEM_THEME.purple or ITEM_THEME.textcolor }, .15)
-			end
-			if setGroupRow then
-				setGroupRow(modes.Group); setLassoRow(modes.Lasso); setClickRow(modes.Click)
-			end
 			if modeValue then
 				modeValue.Text = mode
 				paint(modeValue, { TextColor3 = anyMode and ITEM_THEME.purple or ITEM_THEME.muted }, .15)
@@ -6497,9 +6288,6 @@ do
 					modePulse:Play()
 				end
 			end
-			renderChip()
-			renderLasso()
-			renderTiles()
 		end
 		render()
 		booting = false
