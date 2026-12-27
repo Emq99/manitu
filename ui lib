@@ -7896,18 +7896,7 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 		end
 
 		local function sitInTruck(seat, token)
-			local humanoid = myHumanoid()
-			if not humanoid then return false end
-			if humanoid.SeatPart == seat then return true end
-			for _ = 1, 25 do
-				if not alive(token) then return false end
-				local root = getRoot()
-				if root then root.CFrame = seat.CFrame * CFrame.new(0, 2, 0) end
-				pcall(function() seat:Sit(humanoid) end) -- fallback; touching the seat normally sits you
-				task.wait(0.1)
-				if humanoid.SeatPart == seat then return true end
-			end
-			return false
+			return Truck.sit(seat, token)
 		end
 
 		local function leaveSeat()
@@ -7960,18 +7949,41 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 				return seats[1]
 			end
 
-			function Truck.sit(seat)
+			-- Sits you in exactly this seat. The other seats of the same truck are disabled while it runs, so the
+			-- character cannot sit in the passenger seat by touching it on the way. They are restored afterwards.
+			function Truck.sit(seat, token)
 				local humanoid = myHumanoid()
 				if not humanoid then return false end
 				if humanoid.SeatPart == seat then return true end
+				local disabled = {}
+				local folder = workspace:FindFirstChild("PlayerModels")
+				local node = seat
+				while node and node.Parent ~= folder do node = node.Parent end
+				for _, d in ipairs((node or seat.Parent):GetDescendants()) do
+					if d ~= seat and (d:IsA("Seat") or d:IsA("VehicleSeat")) then
+						disabled[d] = d.Disabled
+						d.Disabled = true
+					end
+				end
+				if humanoid.SeatPart and humanoid.SeatPart ~= seat then -- already in another seat: get out first
+					humanoid.Sit = false
+					task.wait(0.2)
+				end
+				local seated = false
 				for _ = 1, 25 do
+					if token and not alive(token) then break end
 					local root = getRoot()
 					if root then root.CFrame = seat.CFrame * CFrame.new(0, 2, 0) end
 					pcall(function() seat:Sit(humanoid) end)
 					task.wait(0.1)
-					if humanoid.SeatPart == seat then return true end
+					if humanoid.SeatPart == seat then seated = true break end
 				end
-				return false
+				for d, was in pairs(disabled) do
+					if d.Parent then d.Disabled = was end
+				end
+				print(("[MANITU AutoBuy] sit target %s:%s (Disabled=%s), now in %s"):format(
+					seat.ClassName, seat.Name, tostring(seat.Disabled), humanoid.SeatPart and (humanoid.SeatPart.ClassName .. ":" .. humanoid.SeatPart.Name) or "no seat"))
+				return seated
 			end
 
 			local function pointerPosition(input)
