@@ -7319,6 +7319,9 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 		local openBox = false
 		local buySpeed = 1 -- 1 = the original pace; higher divides every wait inside the purchase loop
 		local truckMode, truckBatch = false, 4 -- Truck Buy switch, and how many items one truck trip buys
+		-- Click-to-pick truck state and functions live in one table (the block is close to Lua's 200 local limit):
+		-- Truck.toggle (switch handle), Truck.seat (driver's seat you clicked), Truck.onToggle(enabled), Truck.off(), Truck.sit(seat)
+		local Truck = {}
 		local function pause(seconds) task.wait(seconds / buySpeed) end
 		local buying, bought, total, progressShown = false, 0, 0, false
 		local runToken = 0
@@ -7662,9 +7665,12 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 			name = OPEN_BOX_TEXT, icon = "\u{25A0}", default = false,
 			callback = function(enabled) openBox = enabled end,
 		})
-		optionsSection:SettingToggle({
+		Truck.toggle = optionsSection:SettingToggle({
 			name = "Truck Buy", icon = "\u{25A0}", default = false,
-			callback = function(enabled) truckMode = enabled end,
+			callback = function(enabled)
+				truckMode = enabled
+				if Truck.onToggle then Truck.onToggle(enabled) end
+			end,
 		})
 		if optionsFrame then
 			for _, card in ipairs(optionsFrame:GetChildren()) do
@@ -7910,6 +7916,127 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 				humanoid.Jump = true
 				local t0 = tick()
 				repeat task.wait(0.05) until not humanoid.SeatPart or (tick() - t0) > 1.5
+			end
+		end
+
+		---------------------------------------------------------------- click-to-pick truck (Truck Buy switch)
+		-- Turn Truck Buy on, click the truck you want, you are seated in its driver's seat, then press Start AutoBuy.
+		-- When the run ends (done, error or Stop) the switch turns itself off.
+		-- UNVERIFIED: which seat is the driver's seat. Order used: a VehicleSeat, else a seat whose name contains
+		-- "driver", else the first Seat found. Every seat found is printed so you can correct this if it picks wrong.
+		do
+			local UIS = game:GetService("UserInputService")
+			local GuiService = game:GetService("GuiService")
+			local pickConnection
+
+			function Truck.stopPicking()
+				if pickConnection then pickConnection:Disconnect() pickConnection = nil end
+			end
+
+			local function findDriverSeat(truck)
+				local vehicleSeat, seats = nil, {}
+				for _, d in ipairs(truck:GetDescendants()) do
+					if d:IsA("VehicleSeat") then
+						vehicleSeat = vehicleSeat or d
+						table.insert(seats, d)
+					elseif d:IsA("Seat") then
+						table.insert(seats, d)
+					end
+				end
+				local names = {}
+				for _, s in ipairs(seats) do table.insert(names, s.ClassName .. ":" .. s.Name) end
+				print(("[MANITU AutoBuy] seats in %s: %s"):format(truck.Name, #names > 0 and table.concat(names, ", ") or "none"))
+				if vehicleSeat then return vehicleSeat end
+				for _, s in ipairs(seats) do
+					if s.Name:lower():find("driver", 1, true) then return s end
+				end
+				return seats[1]
+			end
+
+			function Truck.sit(seat)
+				local humanoid = myHumanoid()
+				if not humanoid then return false end
+				if humanoid.SeatPart == seat then return true end
+				for _ = 1, 25 do
+					local root = getRoot()
+					if root then root.CFrame = seat.CFrame * CFrame.new(0, 2, 0) end
+					pcall(function() seat:Sit(humanoid) end)
+					task.wait(0.1)
+					if humanoid.SeatPart == seat then return true end
+				end
+				return false
+			end
+
+			local function pointerPosition(input)
+				if input.UserInputType == Enum.UserInputType.Touch then
+					return Vector2.new(input.Position.X, input.Position.Y) + GuiService:GetGuiInset()
+				end
+				return UIS:GetMouseLocation()
+			end
+
+			local function onPickPress(input, processed)
+				if processed or not truckMode or buying then return end
+				if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
+				local camera = workspace.CurrentCamera
+				if not camera then return end
+				local position = pointerPosition(input)
+				local ray = camera:ViewportPointToRay(position.X, position.Y)
+				local params = RaycastParams.new()
+				params.FilterType = Enum.RaycastFilterType.Exclude
+				params.FilterDescendantsInstances = player.Character and { player.Character } or {}
+				local result = workspace:Raycast(ray.Origin, ray.Direction * 1000, params)
+				if not result then return end
+
+				local folder = workspace:FindFirstChild("PlayerModels")
+				local node = result.Instance
+				while node and node.Parent ~= folder do node = node.Parent end
+				if not (folder and node and node:IsA("Model")) then
+					return library:Notify("AutoBuy", "That is not one of your placed items. Click your truck.")
+				end
+				local owner = node:FindFirstChild("Owner")
+				if owner and owner.Value ~= player then
+					return library:Notify("AutoBuy", "That truck is not yours. Click your own truck.")
+				end
+				local seat = findDriverSeat(node)
+				if not seat then
+					return library:Notify("AutoBuy", "No seat found in that model. Click a truck.")
+				end
+
+				Truck.stopPicking()
+				task.spawn(function()
+					if Truck.sit(seat) then
+						Truck.seat = seat
+						setMessage(E("\u{2705}", "Truck selected, you are in the driver's seat. Press Start AutoBuy."), T.green)
+						library:Notify("AutoBuy", "Seated in " .. node.Name .. ". Press Start AutoBuy.")
+					else
+						Truck.seat = nil
+						setMessage(E("\u{26A0}\u{FE0F}", "Could not sit in that truck's seat"), T.red, 4)
+						library:Notify("AutoBuy", "Could not sit in that seat. Switch Truck Buy off and on to pick again.")
+					end
+					render()
+				end)
+			end
+
+			-- switches Truck Buy off without running its callback again
+			function Truck.off()
+				Truck.stopPicking()
+				Truck.seat = nil
+				truckMode = false
+				if Truck.toggle then Truck.toggle:Set(false, true) end
+			end
+
+			function Truck.onToggle(enabled)
+				Truck.stopPicking()
+				Truck.seat = nil
+				if not enabled then return end
+				if buying then
+					Truck.off()
+					return library:Notify("AutoBuy", "Wait until the current run is finished.")
+				end
+				setMessage(E("\u{1F449}", "Click the truck you want to use"), T.amber)
+				library:Notify("AutoBuy", "Click the truck you want to use")
+				render()
+				pickConnection = library:Connect(UIS.InputBegan, onPickPress)
 			end
 		end
 
@@ -8289,11 +8416,15 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 			if truckMode then
 				local humanoid = myHumanoid()
 				truckSeat = humanoid and humanoid.SeatPart
+				if not truckSeat and Truck.seat and Truck.seat.Parent then -- you stepped out after picking: sit back in
+					if Truck.sit(Truck.seat) then truckSeat = Truck.seat end
+				end
 				if not truckSeat then
-					setMessage(E("\u{26A0}\u{FE0F}", "Sit in the truck you want to use first"), T.amber, 3)
+					setMessage(E("\u{26A0}\u{FE0F}", "Click a truck first (Truck Buy is on)"), T.amber, 3)
 					render()
 					return
 				end
+				Truck.stopPicking()
 			end
 			clearMessage()
 			runToken += 1
@@ -8326,6 +8457,7 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 				loopBusy = false
 				stage = nil
 				if not alive(token) then return end -- stopped or hub closed: Stop already finished the HUD
+				if useTruck then Truck.off() end -- the buy is over (done, stopped early or failed): Truck Buy turns itself off
 				buying = false
 				if not ok then
 					warn("[MANITU AutoBuy] " .. tostring(got))
@@ -8344,6 +8476,7 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 
 		stopClicked = function()
 			cancelRun()
+			Truck.off()
 			Hud.finish("AutoBuy stopped")
 			setMessage(E("\u{1F6D1}", "Stopped"), T.red)
 			render()
