@@ -580,9 +580,21 @@ function library:Create(id)
 	 end)
 	end
 
+	local liveNotes = {} -- one visible card per title: repeats update it instead of stacking
+	local NOTIFY_SECONDS = 8
 	function library:Notify(title,msg,options,callback)
 	 if library.destroyed then return end
 	 assert(title and msg,"A title and message are required")
+	 if not options then
+	  local live=liveNotes[title]
+	  if live and live.card.Parent and not live.isClosed() then
+	   live.text.Text=msg
+	   live.token+=1
+	   local mine=live.token
+	   task.delay(NOTIFY_SECONDS,function() if live.token==mine then live.close(nil) end end)
+	   return
+	  end
+	 end
 	 local tween=game:GetService("TweenService")
 	 local card=Instance.new("CanvasGroup"); card.Parent=NotifyHolder
 	 card.BackgroundColor3=theme.accent; card.BorderSizePixel=0
@@ -614,7 +626,9 @@ function library:Create(id)
 	   rounded(btn,7); btn.Activated:Connect(function() close(i==1) end)
 	  end
 	 else
-	  task.delay(5,function() close(nil) end)
+	  local live={card=card,text=d,token=1,close=close,isClosed=function() return closed end}
+	  liveNotes[title]=live
+	  task.delay(NOTIFY_SECONDS,function() if live.token==1 then close(nil) end end)
 	 end
 	end
 
