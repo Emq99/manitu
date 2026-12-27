@@ -536,11 +536,11 @@ function library:Create(id)
 	 connect(UIS.InputEnded,function(i) if av.dragging and isPress(i) then av.dragging=false end end)
 
 	 -- Move the whole panel by its title bar (the X button stays clickable; the model area still rotates).
-	 local handle=Instance.new("TextButton"); handle.Name="DragBar"; handle.Parent=panel
-	 handle.BackgroundTransparency=1; handle.Text=""; handle.AutoButtonColor=false
-	 handle.Size=UDim2.new(1,-44,0,42); handle.ZIndex=5
+	 local dragBar=Instance.new("TextButton"); dragBar.Name="DragBar"; dragBar.Parent=panel
+	 dragBar.BackgroundTransparency=1; dragBar.Text=""; dragBar.AutoButtonColor=false
+	 dragBar.Size=UDim2.new(1,-44,0,42); dragBar.ZIndex=5
 	 local moving,moveStart,moveFrom=false,nil,nil
-	 handle.InputBegan:Connect(function(i)
+	 dragBar.InputBegan:Connect(function(i)
 	  if isPress(i) then moving=true; moveStart=i.Position; moveFrom=panel.Position end
 	 end)
 	 connect(UIS.InputChanged,function(i)
@@ -7318,6 +7318,7 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 		local amount = DEFAULT_AMOUNT
 		local openBox = false
 		local buySpeed = 1 -- 1 = the original pace; higher divides every wait inside the purchase loop
+		local truckMode, truckBatch = false, 4 -- Truck Buy switch, and how many items one truck trip buys
 		local function pause(seconds) task.wait(seconds / buySpeed) end
 		local buying, bought, total, progressShown = false, 0, 0, false
 		local runToken = 0
@@ -7650,12 +7651,20 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 			name = "Buy Speed", icon = "\u{00BB}", min = 1, max = 10, default = 1, step = 0.5, flag = "AutoBuy Speed",
 			callback = function(value) buySpeed = math.max(1, tonumber(value) or 1) end, -- live: also applies to a run in progress
 		})
+		amountSection:SettingSlider({
+			name = "Truck Batch", icon = "#", min = 1, max = 10, default = 4, step = 1, flag = "AutoBuy Truck Batch",
+			callback = function(value) truckBatch = math.max(1, math.floor(tonumber(value) or 4)) end, -- items per truck trip
+		})
 
 		---------------------------------------------------------------- OPTIONS + TOTAL COST
 		local optionsSection, optionsFrame = newSection(E("\u{1F4E6}", "Options"))
 		optionsSection:SettingToggle({
 			name = OPEN_BOX_TEXT, icon = "\u{25A0}", default = false,
 			callback = function(enabled) openBox = enabled end,
+		})
+		optionsSection:SettingToggle({
+			name = "Truck Buy", icon = "\u{25A0}", default = false,
+			callback = function(enabled) truckMode = enabled end,
 		})
 		if optionsFrame then
 			for _, card in ipairs(optionsFrame:GetChildren()) do
@@ -7791,7 +7800,349 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 			return false
 		end
 
-		local function autoBuy(token, folderName, itemId, count, shouldOpen, cashierId)
+		-- Brings a bought item to the drop-off (your start position). With "Open Box After Purchase" on, it holds
+		-- ownership until the box really is there, opens it, and only then returns.
+		local function deliver(token, itemObject, itemMain, home, itemId, shouldOpen)
+			setStage("bringing it home")
+			local willOpen = shouldOpen and not isAxeItem(itemId)
+			if not willOpen then
+				itemObject:PivotTo(CFrame.new(home.Position))
+				pause(0.04)
+			else
+				-- 1) stand at the drop-off, 2) hold ownership and pivot the box there until it really arrived,
+				-- 3) only then open it, 4) the loop moves on to the next purchase
+				local dropCF = CFrame.new(home.Position)
+				local root = getRoot()
+				if root then root.CFrame = CFrame.new(home.Position + Vector3.new(0, 3, 0)) end
+				pause(0.05)
+				local function boxGone()
+					return not itemObject.Parent or not itemObject:IsDescendantOf(workspace)
+				end
+				local function boxAtHome()
+					return boxGone() or (itemMain.Parent ~= nil and (itemMain.Position - dropCF.Position).Magnitude <= 15)
+				end
+				local arrived = false
+				for _ = 1, 3 do
+					for _ = 1, 5 do -- ownership burst
+						pcall(function() ClientIsDragging:FireServer(itemObject) end)
+						pause(0.01)
+					end
+					for _ = 1, 25 do
+						if not alive(token) or boxGone() then break end
+						pcall(function()
+							ClientIsDragging:FireServer(itemObject)
+							itemMain.AssemblyLinearVelocity = Vector3.zero
+							itemObject:PivotTo(dropCF)
+						end)
+						pause(0.02)
+					end
+					if not alive(token) then break end
+					if boxAtHome() then arrived = true break end
+				end
+				if alive(token) then
+					if not arrived then
+						warn("[MANITU AutoBuy] the box did not reach the drop-off, not opening it: " .. tostring(itemId))
+					elseif not boxGone() then
+						setStage("opening the box")
+						local opened = false
+						for _ = 1, 8 do
+							if not alive(token) then break end
+							pcall(function()
+								ClientIsDragging:FireServer(itemObject)
+								itemObject:PivotTo(dropCF)
+								ClientInteracted:FireServer(itemObject, "Open box")
+							end)
+							task.wait(0.12) -- server time, deliberately not scaled by the speed slider
+							if boxGone() then opened = true break end
+						end
+						if not opened and alive(token) then
+							warn("[MANITU AutoBuy] box did not open for " .. tostring(itemId))
+						end
+					end
+				end
+			end
+		end
+
+		---------------------------------------------------------------- truck buying
+		-- UNVERIFIED game assumptions (nothing in the files you gave me confirms them):
+		--   * your truck is a model in workspace.PlayerModels, owned by you, containing a VehicleSeat
+		--   * one ConfirmPurchase buys every item that sits on the counter
+		--   * the truck touching an unowned item gives you network ownership of it
+		local TRUCK_NAME_PATTERNS = { "truck", "pickup" } -- matched against ItemName / model name ("Pickup1" is the store's pickup)
+		local TRUCK_BED_PART_NAME = nil -- exact bed part name if you know it; nil = a part with "bed" in its name, else the whole truck
+		local TRUCK_LIFT = 0 -- studs the bed centre sits above each item while picking up (UNCALIBRATED)
+		local TRUCK_PICKUP_WAIT = 0.35 -- seconds the truck stays on each item so it gets ownership (UNCALIBRATED, scaled by Buy Speed)
+
+		local function myHumanoid()
+			local character = player.Character
+			return character and character:FindFirstChildOfClass("Humanoid")
+		end
+
+		local function findTruck()
+			local folder = workspace:FindFirstChild("PlayerModels")
+			if not folder then return nil end
+			local fallback, fallbackSeat
+			for _, model in ipairs(folder:GetChildren()) do
+				local owner = model:FindFirstChild("Owner")
+				if model:IsA("Model") and owner and owner.Value == player then
+					local seat = model:FindFirstChildWhichIsA("VehicleSeat", true)
+					if seat then
+						local itemName = model:FindFirstChild("ItemName")
+						local label = (itemName and tostring(itemName.Value) or model.Name):lower()
+						for _, pattern in ipairs(TRUCK_NAME_PATTERNS) do
+							if label:find(pattern, 1, true) then return model, seat end
+						end
+						if not fallback then fallback, fallbackSeat = model, seat end
+					end
+				end
+			end
+			if fallback then
+				warn("[MANITU AutoBuy] no truck matched TRUCK_NAME_PATTERNS, using your vehicle: " .. fallback.Name)
+			end
+			return fallback, fallbackSeat
+		end
+
+		local function sitInTruck(seat, token)
+			local humanoid = myHumanoid()
+			if not humanoid then return false end
+			if humanoid.SeatPart == seat then return true end
+			for _ = 1, 25 do
+				if not alive(token) then return false end
+				local root = getRoot()
+				if root then root.CFrame = seat.CFrame * CFrame.new(0, 2, 0) end
+				pcall(function() seat:Sit(humanoid) end) -- fallback; touching the seat normally sits you
+				task.wait(0.1)
+				if humanoid.SeatPart == seat then return true end
+			end
+			return false
+		end
+
+		local function leaveSeat()
+			local humanoid = myHumanoid()
+			if humanoid and humanoid.SeatPart then
+				humanoid.Sit = false
+				humanoid.Jump = true
+				local t0 = tick()
+				repeat task.wait(0.05) until not humanoid.SeatPart or (tick() - t0) > 1.5
+			end
+		end
+
+		-- bed centre in the truck's own pivot space, plus the part's name (nil when the whole truck is used)
+		local function bedOffset(truck)
+			local bed
+			if TRUCK_BED_PART_NAME then bed = truck:FindFirstChild(TRUCK_BED_PART_NAME, true) end
+			if not bed then
+				for _, d in ipairs(truck:GetDescendants()) do
+					if d:IsA("BasePart") and d.Name:lower():find("bed", 1, true) then bed = d break end
+				end
+			end
+			local pivot = truck:GetPivot()
+			if bed then return pivot:PointToObjectSpace(bed.Position), bed.Name end
+			local boxCF = truck:GetBoundingBox()
+			return pivot:PointToObjectSpace(boxCF.Position), nil
+		end
+
+		-- puts the bed centre at worldPoint, keeping the truck's rotation
+		local function moveTruck(truck, seat, worldPoint, offsetLocal, rot)
+			truck:PivotTo(CFrame.new(worldPoint - rot * offsetLocal) * rot)
+			pcall(function()
+				seat.AssemblyLinearVelocity = Vector3.zero
+				seat.AssemblyAngularVelocity = Vector3.zero
+			end)
+		end
+
+		-- up to n unowned copies of the item in its store
+		local function findItems(itemId, folderName, n)
+			local list, seen = {}, {}
+			local function consider(obj)
+				if #list >= n or seen[obj] or badItems[obj] or not obj.Parent then return end
+				local owner = obj:FindFirstChild("Owner")
+				if (owner and owner.Value ~= nil) or not obj:FindFirstChild("Main") then return end
+				seen[obj] = true
+				table.insert(list, obj)
+			end
+			for _, entry in ipairs(itemRegistry) do
+				if entry.name == itemId and entry.obj then consider(entry.obj) end
+			end
+			local folder = Stores and Stores:FindFirstChild(folderName)
+			if folder and #list < n then
+				for _, obj in ipairs(folder:GetChildren()) do
+					local boxName = obj:FindFirstChild("BoxItemName")
+					if boxName and boxName.Value == itemId then
+						registerItem(obj)
+						consider(obj)
+					end
+				end
+			end
+			return list
+		end
+
+		-- counter slots in a row along the counter's long side; extra items stack upward
+		local function counterSlots(counter, n, size)
+			local longAxis = counter.Size.X >= counter.Size.Z and counter.CFrame.RightVector or counter.CFrame.LookVector
+			local length = math.max(counter.Size.X, counter.Size.Z)
+			local spacing = math.max(size.X, size.Z) + 0.5
+			local perRow = math.max(1, math.floor(length / spacing))
+			local slots = {}
+			for i = 0, n - 1 do
+				local column, layer = i % perRow, i // perRow
+				local along = (column - (math.min(n, perRow) - 1) / 2) * spacing
+				slots[i + 1] = CFrame.new(counter.Position + longAxis * along + Vector3.new(0, size.Y * (1 + layer * 1.1), 0.5))
+			end
+			return slots
+		end
+
+		-- Sit in the truck, drive its bed through several store items so you get ownership of all of them, put them on
+		-- the counter together, pay once, then bring them home (and open them) one by one. Repeats until count is bought.
+		local function truckBuy(token, folderName, itemId, count, shouldOpen, cashierId, home)
+			local got, failures, reason = 0, 0, nil
+			local function skip(obj)
+				badItems[obj] = true
+				removeFromRegistry(obj)
+			end
+
+			while got < count and alive(token) do
+				local want = math.min(math.max(1, math.floor(truckBatch)), count - got)
+				setStage(("looking for %d x %s"):format(want, itemId))
+				local items = findItems(itemId, folderName, want)
+				if #items == 0 then
+					local t0 = tick()
+					repeat
+						pause(0.05)
+						items = findItems(itemId, folderName, want)
+					until #items > 0 or not alive(token) or (tick() - t0) > 6
+				end
+				if not alive(token) then break end
+				if #items == 0 then reason = itemId .. " not found in store" break end
+
+				local counter = getCounter(items[1].Main)
+				if not counter then
+					warn("[MANITU AutoBuy] no counter within 200 studs of the items, skipping them")
+					for _, obj in ipairs(items) do skip(obj) end
+					failures += 1
+					if failures >= 5 then reason = "No counter found near the items" break end
+					continue
+				end
+
+				local truck, seat = findTruck()
+				if not truck then reason = "No truck found (needs your own truck with a VehicleSeat)" break end
+				local truckHomeCF = truck:GetPivot()
+
+				setStage("getting in the truck")
+				if not sitInTruck(seat, token) then
+					if alive(token) then reason = "Could not sit in the truck" end
+					break
+				end
+				local rot = truck:GetPivot().Rotation
+				local offsetLocal, bedName = bedOffset(truck)
+				print(("[MANITU AutoBuy] truck %s, bed = %s, offset %s"):format(truck.Name, bedName or "whole truck", tostring(offsetLocal)))
+
+				-- 1) the truck bed goes through every item so you get ownership of them
+				for index, obj in ipairs(items) do
+					if not alive(token) then break end
+					local main = obj.Parent and obj:FindFirstChild("Main")
+					if main then
+						setStage(("truck picking up %d/%d"):format(index, #items))
+						moveTruck(truck, seat, main.Position + Vector3.new(0, TRUCK_LIFT, 0), offsetLocal, rot)
+						pause(TRUCK_PICKUP_WAIT)
+					end
+				end
+				if not alive(token) then break end
+
+				-- 2) all of them onto the counter together
+				setStage(("putting %d item(s) on the counter"):format(#items))
+				local slots = counterSlots(counter, #items, items[1].Main.Size)
+				for _ = 1, 12 do
+					if not alive(token) then break end
+					for index, obj in ipairs(items) do
+						if obj.Parent then
+							pcall(function()
+								ClientIsDragging:FireServer(obj)
+								obj:PivotTo(slots[index])
+							end)
+						end
+					end
+					pause(0.02)
+				end
+				if not alive(token) then break end
+				pause(0.05)
+				local placed = {}
+				for index, obj in ipairs(items) do
+					local main = obj.Parent and obj:FindFirstChild("Main")
+					if main and (main.Position - slots[index].Position).Magnitude <= 6 then
+						table.insert(placed, { obj = obj, cf = slots[index] })
+					else
+						warn("[MANITU AutoBuy] item did not stay on the counter (no ownership?), skipping it")
+						skip(obj)
+					end
+				end
+
+				-- 3) one payment loop for everything on the counter
+				local purchased = {}
+				if #placed > 0 then
+					setStage(("paying for %d item(s)"):format(#placed))
+					local deadline, lastReposition = tick() + 15, tick()
+					repeat
+						pcall(function()
+							PlayerChatted:InvokeServer({ ID = cashierId, Character = "name", Name = "name", Dialog = "Dialog" }, "ConfirmPurchase")
+						end)
+						pause(0.02)
+						local left = 0
+						for _, entry in ipairs(placed) do
+							if entry.obj.Parent ~= workspace.PlayerModels then left += 1 end
+						end
+						if left > 0 and tick() - lastReposition > 0.8 then
+							for _, entry in ipairs(placed) do
+								if entry.obj.Parent ~= workspace.PlayerModels then
+									pcall(function()
+										ClientIsDragging:FireServer(entry.obj)
+										entry.obj:PivotTo(entry.cf)
+									end)
+								end
+							end
+							lastReposition = tick()
+						end
+					until left == 0 or not alive(token) or tick() > deadline
+					for _, entry in ipairs(placed) do
+						if entry.obj.Parent == workspace.PlayerModels then
+							table.insert(purchased, entry.obj)
+						else
+							skip(entry.obj)
+						end
+					end
+				end
+				if not alive(token) then break end
+
+				-- 4) truck back where it was, out of the seat, then deliver (and open) each bought item
+				setStage("returning the truck")
+				pcall(function() moveTruck(truck, seat, truckHomeCF.Position + rot * offsetLocal, offsetLocal, rot) end)
+				pause(0.1)
+				leaveSeat()
+				local root = getRoot()
+				if root then root.CFrame = home end
+				pause(0.1)
+				for _, obj in ipairs(purchased) do
+					if not alive(token) then break end
+					local main = obj:FindFirstChild("Main")
+					if main then deliver(token, obj, main, home, itemId, shouldOpen) end
+					got += 1
+					removeFromRegistry(obj)
+					bought = got
+					renderProgress()
+					Hud.progress(nil, got, count)
+				end
+
+				if #purchased == 0 then
+					failures += 1
+					if failures >= 5 then reason = "Truck purchases keep failing (check truck / ID / money)" break end
+				else
+					failures = 0
+				end
+			end
+			return got, reason
+		end
+
+		local function autoBuy(token, folderName, itemId, count, shouldOpen, cashierId, useTruck)
 			local root = getRoot()
 			if not root then return 0, "No character" end
 			local home = root.CFrame
@@ -7800,6 +8151,18 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 			local function skip(obj)
 				badItems[obj] = true
 				removeFromRegistry(obj)
+			end
+
+			if useTruck then
+				local ok, g, r = pcall(truckBuy, token, folderName, itemId, count, shouldOpen, cashierId, home)
+				leaveSeat()
+				root = getRoot()
+				if root then root.CFrame = home end
+				if not ok then
+					warn("[MANITU AutoBuy] truck buy error: " .. tostring(g))
+					return bought, "Truck buy error (see console)"
+				end
+				return g, r
 			end
 
 			while got < count and alive(token) do
@@ -7900,64 +8263,7 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 				end
 				failures = 0
 
-				setStage("bringing it home")
-				local willOpen = shouldOpen and not isAxeItem(itemId)
-				if not willOpen then
-					itemObject:PivotTo(CFrame.new(home.Position))
-					pause(0.04)
-				else
-					-- 1) stand at the drop-off, 2) hold ownership and pivot the box there until it really arrived,
-					-- 3) only then open it, 4) the loop moves on to the next purchase
-					local dropCF = CFrame.new(home.Position)
-					root = getRoot()
-					if root then root.CFrame = CFrame.new(home.Position + Vector3.new(0, 3, 0)) end
-					pause(0.05)
-					local function boxGone()
-						return not itemObject.Parent or not itemObject:IsDescendantOf(workspace)
-					end
-					local function boxAtHome()
-						return boxGone() or (itemMain.Parent ~= nil and (itemMain.Position - dropCF.Position).Magnitude <= 15)
-					end
-					local arrived = false
-					for _ = 1, 3 do
-						for _ = 1, 5 do -- ownership burst
-							pcall(function() ClientIsDragging:FireServer(itemObject) end)
-							pause(0.01)
-						end
-						for _ = 1, 25 do
-							if not alive(token) or boxGone() then break end
-							pcall(function()
-								ClientIsDragging:FireServer(itemObject)
-								itemMain.AssemblyLinearVelocity = Vector3.zero
-								itemObject:PivotTo(dropCF)
-							end)
-							pause(0.02)
-						end
-						if not alive(token) then break end
-						if boxAtHome() then arrived = true break end
-					end
-					if alive(token) then
-						if not arrived then
-							warn("[MANITU AutoBuy] the box did not reach the drop-off, not opening it: " .. tostring(itemId))
-						elseif not boxGone() then
-							setStage("opening the box")
-							local opened = false
-							for _ = 1, 8 do
-								if not alive(token) then break end
-								pcall(function()
-									ClientIsDragging:FireServer(itemObject)
-									itemObject:PivotTo(dropCF)
-									ClientInteracted:FireServer(itemObject, "Open box")
-								end)
-								task.wait(0.12) -- server time, deliberately not scaled by the speed slider
-								if boxGone() then opened = true break end
-							end
-							if not opened and alive(token) then
-								warn("[MANITU AutoBuy] box did not open for " .. tostring(itemId))
-							end
-						end
-					end
-				end
+				deliver(token, itemObject, itemMain, home, itemId, shouldOpen)
 				got += 1
 				removeFromRegistry(itemObject)
 				bought = got
@@ -7997,7 +8303,7 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 			local token = runToken
 			badItems = {}
 			stage = "starting"
-			local info, chosen, count, shouldOpen = storeInfo, item, amount, openBox
+			local info, chosen, count, shouldOpen, useTruck = storeInfo, item, amount, openBox, truckMode
 			buying, total, bought, progressShown = true, count, 0, true
 			loopBusy = true
 			render()
@@ -8005,7 +8311,7 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 				local ok, got, reason = pcall(function()
 					-- the bar shows right away, even while the cashier ID is still being collected
 					print("[MANITU AutoBuy] showing progress bar")
-					Hud.begin("autobuy@" .. tostring(buySpeed), ("AutoBuy %s x%d"):format(chosen.name, count), count) -- ETA memory is kept per speed
+					Hud.begin((useTruck and "autobuytruck@" or "autobuy@") .. tostring(buySpeed), ("AutoBuy %s x%d"):format(chosen.name, count), count) -- ETA memory is kept per speed
 					if not CashierIDsByName[info.cashier] then
 						library:Notify("AutoBuy", "Collecting ID for " .. info.cashier .. "...")
 						setStage("getting " .. info.cashier .. "'s ID")
@@ -8018,7 +8324,7 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 					if estimate then
 						library:Notify("AutoBuy", ("Estimated time: ~%s (from your last run)"):format(Hud.fmt(estimate)))
 					end
-					return autoBuy(token, info.folder, chosen.name, count, shouldOpen, CashierIDsByName[info.cashier])
+					return autoBuy(token, info.folder, chosen.name, count, shouldOpen, CashierIDsByName[info.cashier], useTruck)
 				end)
 				loopBusy = false
 				stage = nil
