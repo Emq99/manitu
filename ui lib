@@ -409,6 +409,9 @@ function library:Create(id)
 	local player=game:GetService("Players").LocalPlayer
 	local face=Instance.new("ImageLabel"); face.Parent=footer; face.BackgroundColor3=theme.accentsecondary
 	face.BorderSizePixel=0; face.Position=UDim2.fromOffset(8,6); face.Size=UDim2.fromOffset(28,28); rounded(face,14)
+	local faceHit=Instance.new("TextButton"); faceHit.Name="AvatarHit"; faceHit.Parent=footer
+	faceHit.BackgroundTransparency=1; faceHit.Text=""; faceHit.AutoButtonColor=false
+	faceHit.Position=face.Position; faceHit.Size=face.Size; faceHit.ZIndex=5
 	task.spawn(function()
 	 local ok,url=pcall(function() return game:GetService("Players"):GetUserThumbnailAsync(player.UserId,Enum.ThumbnailType.HeadShot,Enum.ThumbnailSize.Size150x150) end)
 	 if ok and face.Parent then face.Image=url end
@@ -439,6 +442,116 @@ function library:Create(id)
 	popupButton("Reset position",10,function() Main.Position=UDim2.fromScale(.5,.5); popup.Visible=false end)
 	popupButton("Close",114,function() popup.Visible=false end)
 	gear.Activated:Connect(function() popup.Visible=not popup.Visible end)
+
+	-- Emblem copies (clone of the sidebar logo) for progress bars.
+	function library:AddLogo(parent,size,x,y)
+	 if library.destroyed or not parent or not (Logo and Logo.Parent) then return nil end
+	 local copy=Logo:Clone()
+	 copy.Name="ManituLogo"; copy.AnchorPoint=Vector2.zero
+	 copy.Position=UDim2.fromOffset(x or 0,y or 0); copy.Size=UDim2.fromOffset(size or 22,size or 22)
+	 copy.Parent=parent
+	 return copy
+	end
+
+	-- Full avatar viewer: opened by the sidebar footer avatar or the Home card avatar.
+	do
+	 local RunService=game:GetService("RunService")
+	 local UIS=game:GetService("UserInputService")
+	 local lp=game:GetService("Players").LocalPlayer
+	 local av={open=false,angle=math.rad(20),dragging=false,lastX=0,model=nil,offset=Vector3.zero,spin=nil}
+
+	 local panel=Instance.new("Frame"); panel.Name="AvatarView"; panel.Parent=Main
+	 panel.BackgroundColor3=theme.secondary; panel.BorderSizePixel=0
+	 panel.AnchorPoint=Vector2.new(.5,.5); panel.Position=UDim2.fromOffset(489,250)
+	 panel.Size=UDim2.fromOffset(280,410); panel.Visible=false; panel.ZIndex=22
+	 rounded(panel,14); outline(panel)
+
+	 local title=Instance.new("TextLabel"); title.Parent=panel; title.BackgroundTransparency=1
+	 title.Position=UDim2.fromOffset(16,10); title.Size=UDim2.fromOffset(200,24); title.Font=Enum.Font.GothamBold
+	 title.TextSize=14; title.TextColor3=theme.textcolor; title.TextXAlignment=Enum.TextXAlignment.Left
+	 title.TextTruncate=Enum.TextTruncate.AtEnd; title.Text=lp.DisplayName.."'s avatar"
+
+	 local closeBtn=Instance.new("TextButton"); closeBtn.Parent=panel; closeBtn.BackgroundColor3=theme.accentsecondary
+	 closeBtn.AutoButtonColor=false; closeBtn.Position=UDim2.new(1,-38,0,8); closeBtn.Size=UDim2.fromOffset(26,26)
+	 closeBtn.Font=Enum.Font.GothamBold; closeBtn.Text="X"; closeBtn.TextSize=12; closeBtn.TextColor3=theme.textcolor
+	 rounded(closeBtn,8)
+
+	 local stage=Instance.new("Frame"); stage.Parent=panel; stage.BackgroundColor3=theme.main; stage.BorderSizePixel=0
+	 stage.Position=UDim2.fromOffset(12,44); stage.Size=UDim2.fromOffset(256,330); stage.ClipsDescendants=true
+	 rounded(stage,10); outline(stage)
+	 local vp=Instance.new("ViewportFrame"); vp.Parent=stage; vp.BackgroundTransparency=1; vp.BorderSizePixel=0
+	 vp.Size=UDim2.fromScale(1,1); vp.Ambient=Color3.fromRGB(190,190,190); vp.LightColor=Color3.new(1,1,1)
+	 vp.LightDirection=Vector3.new(-.3,-1,.8)
+	 local cam=Instance.new("Camera"); cam.FieldOfView=30; cam.Parent=vp; vp.CurrentCamera=cam
+	 local surface=Instance.new("TextButton"); surface.Name="DragSurface"; surface.Parent=stage; surface.BackgroundTransparency=1
+	 surface.Text=""; surface.AutoButtonColor=false; surface.Size=UDim2.fromScale(1,1); surface.ZIndex=3
+	 local hint=Instance.new("TextLabel"); hint.Parent=panel; hint.BackgroundTransparency=1
+	 hint.Position=UDim2.fromOffset(12,380); hint.Size=UDim2.fromOffset(256,20); hint.Font=Enum.Font.GothamMedium
+	 hint.TextSize=11; hint.TextColor3=Color3.fromRGB(150,150,166); hint.Text="Drag to rotate"
+
+	 local function setPose()
+	  if av.model then av.model:PivotTo(CFrame.Angles(0,av.angle,0)*CFrame.new(-av.offset)) end
+	 end
+	 local function build()
+	  if av.model then av.model:Destroy(); av.model=nil end
+	  local character=lp.Character
+	  if not character then return false end
+	  local was=character.Archivable
+	  character.Archivable=true
+	  local ok,clone=pcall(function() return character:Clone() end)
+	  character.Archivable=was
+	  if not ok or not clone then return false end
+	  for _,d in ipairs(clone:GetDescendants()) do
+	   if d:IsA("BaseScript") or d:IsA("Sound") then d:Destroy()
+	   elseif d:IsA("BasePart") then d.Anchored=true end
+	  end
+	  clone:PivotTo(CFrame.new())
+	  local boxCF,boxSize=clone:GetBoundingBox()
+	  av.offset=boxCF.Position
+	  clone.Parent=vp
+	  av.model=clone
+	  local half=math.max(boxSize.Y/2,boxSize.X/2/0.76,boxSize.Z/2/0.76)
+	  local dist=half/math.tan(math.rad(cam.FieldOfView/2))*1.15+boxSize.Z/2
+	  cam.CFrame=CFrame.lookAt(Vector3.new(0,0,-dist),Vector3.zero) -- character front is -Z
+	  setPose()
+	  return true
+	 end
+	 local function stopSpin() if av.spin then av.spin:Disconnect(); av.spin=nil end end
+	 local function startSpin()
+	  if av.spin then return end
+	  av.spin=connect(RunService.RenderStepped,function(dt)
+	   if not av.dragging then av.angle+=dt*0.6 end
+	   setPose()
+	  end)
+	 end
+
+	 local function isPress(i) return i.UserInputType==Enum.UserInputType.MouseButton1 or i.UserInputType==Enum.UserInputType.Touch end
+	 surface.InputBegan:Connect(function(i) if isPress(i) then av.dragging=true; av.lastX=i.Position.X end end)
+	 connect(UIS.InputChanged,function(i)
+	  if av.dragging and (i.UserInputType==Enum.UserInputType.MouseMovement or i.UserInputType==Enum.UserInputType.Touch) then
+	   av.angle-=(i.Position.X-av.lastX)*0.012; av.lastX=i.Position.X
+	  end
+	 end)
+	 connect(UIS.InputEnded,function(i) if av.dragging and isPress(i) then av.dragging=false end end)
+
+	 function library:SetAvatarView(open)
+	  if library.destroyed then return end
+	  if open then
+	   if not build() then library:Notify("Avatar","Your character is not loaded yet.") return end
+	   library:SelectPage("Home")
+	   panel.Visible=true; av.open=true; startSpin()
+	  else
+	   av.open=false; av.dragging=false; panel.Visible=false; stopSpin()
+	   if av.model then av.model:Destroy(); av.model=nil end
+	  end
+	 end
+	 function library:ToggleAvatarView() library:SetAvatarView(not av.open) end
+	 closeBtn.Activated:Connect(function() library:SetAvatarView(false) end)
+	 faceHit.Activated:Connect(function() if not library.locked then library:ToggleAvatarView() end end)
+	 connect(lp.CharacterAdded,function()
+	  task.delay(1.5,function() if av.open and not library.destroyed then build() end end)
+	 end)
+	end
 
 	function library:Notify(title,msg,options,callback)
 	 if library.destroyed then return end
@@ -851,6 +964,10 @@ function library:Create(id)
 		avatar.ScaleType=Enum.ScaleType.Crop; rounded(avatar,44)
 		local ring=Instance.new("UIStroke"); ring.Color=theme.lightcontrast
 		ring.Thickness=2; ring.Transparency=.35; ring.Parent=avatar
+		local avatarHit=Instance.new("TextButton"); avatarHit.Name="AvatarHit"; avatarHit.Parent=card
+		avatarHit.BackgroundTransparency=1; avatarHit.Text=""; avatarHit.AutoButtonColor=false
+		avatarHit.Position=avatar.Position; avatarHit.Size=avatar.Size; avatarHit.ZIndex=3
+		avatarHit.Activated:Connect(function() if not library.locked then library:ToggleAvatarView() end end)
 
 		label("Username",lp.Name,124,34,144,26,Enum.Font.GothamBold,20,theme.textcolor)
 		label("KeyCaption","Key status",124,68,160,14,Enum.Font.GothamMedium,11,muted)
@@ -4148,6 +4265,9 @@ return {
 			{ name = "Announcements", icon = "✉", description = "News and updates about MANITU." },
 			{ name = "Statistics", icon = "▲", description = "Usage numbers for your session." },
 			{ name = "Player Profile", icon = "☺", description = "Shows your avatar and username, your key status (FREE or PREMIUM) and the executor you are running." },
+			{ name = "Avatar Viewer", icon = "☺", description = "Click your avatar (sidebar footer or the Home card) to open a full-body, rotatable preview of your character." },
+			{ name = "Rejoin Server", icon = "↻", description = "Rejoins the server you are in. If you are alone, it joins a fresh one." },
+			{ name = "Server Hop", icon = "»", description = "Moves you to another public server that has free slots." },
 		},
 	},
 
@@ -4506,6 +4626,69 @@ end
 local homeTab = ui:CreateTab("Home")
 local homeCard = homeTab:CreatePlayerCard()
 homeCard:SetKeyStatus("FREE")
+
+do -- Server section: Rejoin and Server Hop
+	local Players = game:GetService("Players")
+	local TeleportService = game:GetService("TeleportService")
+	local HttpService = game:GetService("HttpService")
+	local serverSection = homeTab:CreateSection("Server")
+	local busy = false
+	local function say(text) library:Notify("Server", text) end
+
+	local function fetch(url)
+		local ok, body = pcall(function() return game:HttpGet(url) end)
+		if ok and type(body) == "string" and body ~= "" then return body end
+		local env = getgenv and getgenv() or {}
+		local req = env.request or env.http_request or (env.syn and env.syn.request)
+		if type(req) == "function" then
+			local okReq, res = pcall(req, { Url = url, Method = "GET" })
+			if okReq and type(res) == "table" and res.Body and res.Body ~= "" then return res.Body end
+		end
+		return nil
+	end
+
+	local function rejoin()
+		if busy then return end
+		busy = true
+		local ok, err = pcall(function()
+			say("Rejoining...")
+			if #Players:GetPlayers() <= 1 then
+				TeleportService:Teleport(game.PlaceId, player)
+			else
+				TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, player)
+			end
+		end)
+		if not ok then say("Rejoin failed: " .. tostring(err)) end
+		busy = false
+	end
+
+	local function hop()
+		if busy then return end
+		busy = true
+		local ok, err = pcall(function()
+			local url = ("https://games.roblox.com/v1/games/%s/servers/Public?sortOrder=Asc&limit=100"):format(tostring(game.PlaceId))
+			local body = fetch(url)
+			assert(body, "could not reach the server list")
+			local data = HttpService:JSONDecode(body)
+			assert(type(data) == "table" and type(data.data) == "table", "unexpected server list")
+			local candidates = {}
+			for _, server in ipairs(data.data) do
+				if type(server) == "table" and server.id and server.id ~= game.JobId
+					and (tonumber(server.playing) or 0) < (tonumber(server.maxPlayers) or 0) then
+					table.insert(candidates, server.id)
+				end
+			end
+			assert(#candidates > 0, "no other open server found")
+			say("Hopping...")
+			TeleportService:TeleportToPlaceInstance(game.PlaceId, candidates[math.random(1, #candidates)], player)
+		end)
+		if not ok then say("Server Hop failed: " .. tostring(err)) end
+		busy = false
+	end
+
+	serverSection:Button("Rejoin Server", rejoin)
+	serverSection:Button("Server Hop", hop)
+end
 
 local playerTab = ui:CreateTab("Player", "5012544693")
 local worldTab = ui:CreateTab("World", "6034287522")
@@ -5066,8 +5249,9 @@ local treeAmount = DEFAULT_AMOUNT
 	actionSection:Button(STOP_TEXT, function() onStopBringing(); stopProgress() end)
 	if actionFrame then
 		local card = makeCard(actionFrame, "TreeProgress", 56)
-		makeLabel(card, "Caption", "Progress", 12, 9, 70, 16, Enum.Font.GothamMedium, 11, WOOD_THEME.muted)
-		progressText = makeLabel(card, "ProgressText", "", 84, 7, 120, 20, Enum.Font.GothamBold, 12, WOOD_THEME.textcolor, Enum.TextXAlignment.Right)
+		pcall(function() library:AddLogo(card, 22, 10, 6) end)
+		makeLabel(card, "Caption", "Progress", 36, 9, 60, 16, Enum.Font.GothamMedium, 11, WOOD_THEME.muted)
+		progressText = makeLabel(card, "ProgressText", "", 96, 7, 108, 20, Enum.Font.GothamBold, 12, WOOD_THEME.textcolor, Enum.TextXAlignment.Right)
 		progressFill = makeBar(card, 12, 38)
 		renderProgress(false)
 	end
@@ -5796,6 +5980,19 @@ do
 	end
 
 	local ICONS = {
+		-- pine tree: three stacked tiers and a trunk
+		Wood = function(shape)
+			shape(7, 1, 6, 4, { radius = 1 })
+			shape(4.5, 5, 11, 4, { radius = 1 })
+			shape(2, 9, 16, 4, { radius = 1 })
+			shape(8.5, 13, 3, 6, { radius = 1 })
+		end,
+		-- save slot: outlined card, label strip, lower panel
+		Slot = function(shape)
+			shape(3, 3, 14, 14, { outline = 2, radius = 2 })
+			shape(7, 3, 6, 4, { radius = 1 })
+			shape(6, 11, 8, 6, { radius = 1, alpha = .4 })
+		end,
 		-- two overlapping sheets
 		Dupe = function(shape)
 			shape(7, 2, 10, 10, { radius = 2, alpha = .55 })
@@ -5844,6 +6041,8 @@ do
 
 	ui:CreateTab("Dupe")
 	applyDrawnIcon("Dupe", ICONS.Dupe)
+	applyDrawnIcon("Wood", ICONS.Wood)
+	applyDrawnIcon("Slot", ICONS.Slot)
 
 	-- Item tab. UI ONLY: nothing in this block touches the game (no item selection, group detection, teleporting,
 	-- dragging, remotes, highlights, SelectionBoxes or workspace access). Every control keeps a local visual state only.
@@ -6438,8 +6637,9 @@ do
 		-- Progress card: caption, "count / total unit" and a bar in the accent colour. Returns setProgress(count, total).
 		local function makeProgressCard(parent, name, caption, unit)
 			local card = makeCard(parent, name, 56)
-			makeLabel(card, "Caption", caption, 12, 9, 70, 16, Enum.Font.GothamMedium, 11, T.muted)
-			local readout = makeLabel(card, "Readout", "", 84, 7, 120, 20, Enum.Font.GothamBold, 12, T.textcolor, Enum.TextXAlignment.Right)
+			pcall(function() library:AddLogo(card, 22, 10, 6) end)
+			makeLabel(card, "Caption", caption, 36, 9, 60, 16, Enum.Font.GothamMedium, 11, T.muted)
+			local readout = makeLabel(card, "Readout", "", 96, 7, 108, 20, Enum.Font.GothamBold, 12, T.textcolor, Enum.TextXAlignment.Right)
 			local track = Instance.new("Frame")
 			track.Name = "Track"; track.Parent = card; track.BorderSizePixel = 0
 			track.BackgroundColor3 = T.accentsecondary
@@ -7546,6 +7746,17 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 		---------------------------------------------------------------- the purchase loop
 		local function alive(token) return token == runToken and not library.destroyed end
 
+		-- Axes are bought but never opened. UNVERIFIED: matched by item name only (no axe data exists in this file).
+		-- If an axe is still opened, add its exact store item name here.
+		local AXE_NAME_PATTERNS = { "axe", "hatchet" }
+		local function isAxeItem(id)
+			local lowered = tostring(id):lower()
+			for _, pattern in ipairs(AXE_NAME_PATTERNS) do
+				if lowered:find(pattern, 1, true) then return true end
+			end
+			return false
+		end
+
 		local function autoBuy(token, folderName, itemId, count, shouldOpen, cashierId)
 			local root = getRoot()
 			if not root then return 0, "No character" end
@@ -7658,7 +7869,14 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 				setStage("bringing it home")
 				itemObject:PivotTo(CFrame.new(home.Position))
 				task.wait(0.04)
-				if shouldOpen then ClientInteracted:FireServer(itemObject, "Open box") end
+				if shouldOpen and not isAxeItem(itemId) then
+					-- teleport the character to the drop-off position first, then open the box
+					setStage("teleporting to open the box")
+					root = getRoot()
+					if root then root.CFrame = home end
+					task.wait(0.15)
+					if itemObject.Parent then ClientInteracted:FireServer(itemObject, "Open box") end
+				end
 				got += 1
 				removeFromRegistry(itemObject)
 				bought = got
