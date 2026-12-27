@@ -7290,6 +7290,8 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 		local rowMap = {}
 		local amount = DEFAULT_AMOUNT
 		local openBox = false
+		local buySpeed = 1 -- 1 = the original pace; higher divides every wait inside the purchase loop
+		local function pause(seconds) task.wait(seconds / buySpeed) end
 		local buying, bought, total, progressShown = false, 0, 0, false
 		local runToken = 0
 		local loopBusy = false
@@ -7617,6 +7619,10 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 				render()
 			end,
 		})
+		amountSection:SettingSlider({
+			name = "Buy Speed", icon = "\u{00BB}", min = 1, max = 10, default = 1, step = 0.5, flag = "AutoBuy Speed",
+			callback = function(value) buySpeed = math.max(1, tonumber(value) or 1) end, -- live: also applies to a run in progress
+		})
 
 		---------------------------------------------------------------- OPTIONS + TOTAL COST
 		local optionsSection, optionsFrame = newSection(E("\u{1F4E6}", "Options"))
@@ -7776,7 +7782,7 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 				local itemObject
 				local t0 = tick()
 				repeat
-					task.wait(0.03)
+					pause(0.03)
 					itemObject = searchItem(itemId, folderName)
 				until itemObject or not alive(token) or (tick() - t0) > 6
 				if not alive(token) then break end
@@ -7797,7 +7803,7 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 
 				local counter
 				local t1 = tick()
-				repeat task.wait(0.02); counter = getCounter(itemMain) until counter or (tick() - t1) > 4
+				repeat pause(0.02); counter = getCounter(itemMain) until counter or (tick() - t1) > 4
 				if not counter then
 					warn("[MANITU AutoBuy] no counter within 200 studs of the item, skipping")
 					skip(itemObject)
@@ -7807,22 +7813,22 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 				-- take ownership of the item
 				setStage("going to the item")
 				root.CFrame = itemMain.CFrame
-				task.wait(0.05)
+				pause(0.05)
 				local lastInteraction = itemObject:FindFirstChild("Owner") and itemObject.Owner:FindFirstChild("LastInteraction")
 				if lastInteraction then
 					local lastVal, grabStart = lastInteraction.Value, tick()
 					repeat
-						task.wait(0.02)
+						pause(0.02)
 						ClientIsDragging:FireServer(itemObject)
 						if (root.Position - itemMain.Position).Magnitude > 15 then
 							root.CFrame = itemMain.CFrame
-							task.wait(0.04)
+							pause(0.04)
 						end
 					until lastInteraction.Value > lastVal or (tick() - grabStart) > 1.5 or not alive(token)
 				else
 					for _ = 1, 15 do
 						ClientIsDragging:FireServer(itemObject)
-						task.wait(0.02)
+						pause(0.02)
 					end
 				end
 				if not alive(token) then break end
@@ -7835,7 +7841,7 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 						ClientIsDragging:FireServer(itemObject)
 						itemObject:PivotTo(counterPos)
 					end)
-					task.wait(0.02)
+					pause(0.02)
 				end
 
 				-- confirm the purchase; fixed 8 s deadline per item
@@ -7845,7 +7851,7 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 					pcall(function()
 						PlayerChatted:InvokeServer({ ID = cashierId, Character = "name", Name = "name", Dialog = "Dialog" }, "ConfirmPurchase")
 					end)
-					task.wait(0.02)
+					pause(0.02)
 					if tick() - lastReposition > 0.8 then
 						pcall(function()
 							ClientIsDragging:FireServer(itemObject)
@@ -7868,14 +7874,24 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 
 				setStage("bringing it home")
 				itemObject:PivotTo(CFrame.new(home.Position))
-				task.wait(0.04)
+				pause(0.04)
 				if shouldOpen and not isAxeItem(itemId) then
-					-- teleport the character to the drop-off position first, then open the box
+					-- stand at the drop-off position first, keep the box owned, then open; retry until the box is gone
 					setStage("teleporting to open the box")
 					root = getRoot()
-					if root then root.CFrame = home end
-					task.wait(0.15)
-					if itemObject.Parent then ClientInteracted:FireServer(itemObject, "Open box") end
+					if root then root.CFrame = CFrame.new(home.Position + Vector3.new(0, 3, 0)) end
+					pause(0.1)
+					local opened = false
+					for attempt = 1, 6 do
+						if not itemObject.Parent then opened = true break end
+						pcall(function()
+							ClientIsDragging:FireServer(itemObject)
+							ClientInteracted:FireServer(itemObject, "Open box")
+						end)
+						task.wait(0.12)
+						if not itemObject.Parent or not itemObject:IsDescendantOf(workspace) then opened = true break end
+					end
+					if not opened then warn("[MANITU AutoBuy] box did not open for " .. tostring(itemId)) end
 				end
 				got += 1
 				removeFromRegistry(itemObject)
