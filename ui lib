@@ -5498,9 +5498,21 @@ do
 
 	---------------------------------------------------------------- SLOT SELECTOR
 	local selectedSlot = DEFAULT_SLOT
-	local slotValue, slotCount, slotFill
+	local slotValue, slotCount, slotFill, slotSizeLabel
+	local slotSizes = {} -- [slot] = bytes, filled through UI.Display.SlotSize; nil means unknown
+	local function formatBytes(bytes)
+		if bytes < 1024 then return bytes .. " B" end
+		if bytes < 1024 * 1024 then return string.format("%.1f KB", bytes / 1024) end
+		return string.format("%.2f MB", bytes / (1024 * 1024))
+	end
+	local function renderSlotSize()
+		if not slotSizeLabel then return end
+		local bytes = slotSizes[selectedSlot]
+		slotSizeLabel.Text = bytes and ("Data: " .. formatBytes(bytes)) or "Data: unknown"
+	end
 	local function renderSlot(animated)
 		if not slotValue then return end
+		renderSlotSize()
 		slotValue.Text = "Slot " .. selectedSlot
 		slotCount.Text = selectedSlot .. " / " .. TOTAL_SLOTS
 		local size = UDim2.fromScale(selectedSlot / TOTAL_SLOTS, 1)
@@ -5521,6 +5533,7 @@ do
 		makeLabel(card, "Caption", "Selected Slot", 44, 8, 100, 14, Enum.Font.GothamMedium, 11, SLOT_THEME.muted)
 		slotValue = makeLabel(card, "Value", "", 44, 24, 100, 20, Enum.Font.GothamBold, 13, SLOT_THEME.textcolor)
 		slotCount = makeLabel(card, "Count", "", 120, 16, 86, 20, Enum.Font.GothamBold, 12, SLOT_THEME.purple, Enum.TextXAlignment.Right)
+		slotSizeLabel = makeLabel(card, "Size", "", 100, 36, 106, 14, Enum.Font.GothamMedium, 10, SLOT_THEME.muted, Enum.TextXAlignment.Right)
 		slotFill = makeBar(card, 12, 56)
 		renderSlot(false)
 	end
@@ -5530,6 +5543,14 @@ do
 		onSlotChanged(selectedSlot)
 	end)
 	makeInteractive(findButton(slotFrame, NEXT_SLOT_TEXT))
+
+	-- UI.Display.SlotSize(slot, bytes): bytes is a number, or nil when the size is not known.
+	UI.Display.SlotSize = function(slot, bytes)
+		slot = tonumber(slot)
+		if not slot or slot < 1 or slot > TOTAL_SLOTS then return end
+		slotSizes[slot] = (type(bytes) == "number" and bytes >= 0 and bytes == bytes) and math.floor(bytes) or nil
+		if slot == selectedSlot then renderSlotSize() end
+	end
 
 	---------------------------------------------------------------- PLOT ACTIONS
 	local actionSection, actionFrame = newSection(sectionTitle("\u{1F3E1}", "Plot Actions"))
