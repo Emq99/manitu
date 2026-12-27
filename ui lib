@@ -4507,6 +4507,11 @@ UI.Events = {
 	["Build.PlankSelected"] = "",
 	["Build.ToolAdded"] = "",
 	["Build.ToolRemoved"] = "",
+	["Build.TransferGiverSelected"] = "name",
+	["Build.TransferReceiverSelected"] = "name",
+	["Build.TransferStart"] = "giverName, receiverName",
+	["Build.TransferStop"] = "",
+	["Build.TransferToggled"] = "category, enabled",
 	["Item.ClickToggled"] = "enabled",
 	["Item.DeselectAll"] = "",
 	["Item.GroupToggled"] = "enabled",
@@ -7467,6 +7472,71 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 		local removeSection, removeFrame = newSection("Remove Tool")
 		removeSection:Button(REMOVE_TEXT, function() removeClicked() end)
 		K.makeColorButton(findButton(removeFrame, REMOVE_TEXT), PAL.darkred)
+
+		---------------------------------------------------------------- BASE TRANSFER
+		-- Two player dropdowns (giver, receiver), one switch per item category, Start / Stop, status and progress.
+		-- Events: Build.TransferGiverSelected(name) Build.TransferReceiverSelected(name) Build.TransferToggled(category, enabled)
+		--         Build.TransferStart(giverName, receiverName) Build.TransferStop()
+		-- Hooks:  UI.Display.BuildTransferPlayers(names) BuildTransferProgress(done, total) BuildTransferStatus(text, tone, pulsing)
+		local TRANSFER_TOGGLES = {
+			{ key = "Blueprints", icon = "\u{25A0}" },
+			{ key = "Structures", icon = "\u{25B2}" },
+			{ key = "Wood", icon = "\u{25C8}" },
+			{ key = "Gifts", icon = "\u{25CF}" },
+			{ key = "Vehicles", icon = "\u{25B6}" },
+			{ key = "Items", icon = "\u{25CE}" },
+		}
+		local transferGiver, transferReceiver
+		local giverStyle, receiverStyle
+
+		local giverSection, giverFrame = newSection(E("\u{1F4E4}", "Base Giver"))
+		local giverDropdown = giverSection:DropDown("Giver", {}, false, function(name)
+			transferGiver = name
+			if giverStyle then giverStyle.repaint() end
+			emit("Build.TransferGiverSelected", name)
+		end)
+		giverStyle = K.enhanceDropdown(giverFrame, "Giver", function() return transferGiver end)
+
+		local receiverSection, receiverFrame = newSection(E("\u{1F4E5}", "Base Receiver"))
+		local receiverDropdown = receiverSection:DropDown("Receiver", {}, false, function(name)
+			transferReceiver = name
+			if receiverStyle then receiverStyle.repaint() end
+			emit("Build.TransferReceiverSelected", name)
+		end)
+		receiverStyle = K.enhanceDropdown(receiverFrame, "Receiver", function() return transferReceiver end)
+
+		local moveSection = newSection(E("\u{1F4E6}", "Move These"))
+		for _, def in ipairs(TRANSFER_TOGGLES) do
+			moveSection:SettingToggle({
+				name = def.key, icon = def.icon, default = true, flag = "Transfer " .. def.key,
+				callback = function(enabled) emit("Build.TransferToggled", def.key, enabled) end,
+			})
+		end
+
+		local transferSection, transferFrame = newSection(E("\u{26A1}", "Base Transfer"))
+		transferSection:Button("Start Transfer", function() emit("Build.TransferStart", transferGiver, transferReceiver) end)
+		transferSection:Button("Stop Transfer", function() emit("Build.TransferStop") end)
+		K.makeColorButton(findButton(transferFrame, "Start Transfer"), PAL.green)
+		K.makeColorButton(findButton(transferFrame, "Stop Transfer"), PAL.red)
+		local setTransferStatus = K.makeStatusPanel(transferFrame, "TransferStatusPanel")
+		local setTransferProgress = K.makeProgressCard(transferFrame, "TransferProgress", "Transfer", "items")
+		setTransferStatus("Pick a giver and a receiver", T.muted, false)
+		setTransferProgress(0, 0)
+
+		local TRANSFER_TONES = { red = T.red, amber = T.amber, green = T.green, purple = T.purple, muted = T.muted }
+		UI.Display.BuildTransferPlayers = function(names)
+			giverDropdown:SetList(names)
+			receiverDropdown:SetList(names)
+		end
+		UI.Display.BuildTransferProgress = function(done, total) setTransferProgress(done, total) end
+		UI.Display.BuildTransferStatus = function(text, tone, pulsing)
+			setTransferStatus(text, TRANSFER_TONES[tone] or T.muted, pulsing == true)
+		end
+		-- clears a "placing" state that the main script cannot finish (a pick timed out)
+		UI.Display.BuildReset = function()
+			placing, blueprintSelected, plankSelected = false, false, false
+			render()
+		end
 
 		---------------------------------------------------------------- derived status
 		local function statusInfo()
