@@ -7298,7 +7298,7 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 		---------------------------------------------------------------- AMOUNT
 		local amountSection = newSection(E("\u{1F522}", "Amount"))
 		amountSection:SettingSlider({
-			name = "Amount", icon = "#", min = 1, max = 500, default = DEFAULT_AMOUNT, step = 1, flag = "AutoBuy Amount",
+			name = "Amount", icon = "#", min = 1, max = 5000, default = DEFAULT_AMOUNT, step = 1, flag = "AutoBuy Amount",
 			callback = function(value)
 				if not buying then -- a running purchase keeps the amount it started with
 					clearMessage()
