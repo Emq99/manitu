@@ -6227,7 +6227,7 @@ do
 		emit("Dupe.SlotChanged", tonumber(tostring(value):match("%d+")))
 	end)
 	dupeSection:SettingSlider({
-		name = "Load Delay", icon = "#", min = 1, max = 15, default = 6, step = 1, suffix = "s",
+		name = "Load Delay", icon = "#", min = 1, max = 15, default = 6, step = 0.1, decimals = 1, suffix = "s",
 		flag = "Dupe Delay",
 		callback = function(value) emit("Dupe.DelayChanged", value) end,
 	})
