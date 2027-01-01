@@ -4640,6 +4640,7 @@ local started = false
 -- every event and the arguments its handler receives
 UI.Events = {
 	["Autobuy.AmountChanged"] = "amount",
+	["Dupe.DelayChanged"] = "seconds",
 	["Dupe.DupeAxe"] = "",
 	["Dupe.SlotChanged"] = "slot",
 	["Autobuy.ItemSelected"] = "entry",
@@ -6225,6 +6226,11 @@ do
 	dupeSection:DropDown("Dupe Slot", { "Slot 1", "Slot 2", "Slot 3", "Slot 4", "Slot 5", "Slot 6" }, false, function(value)
 		emit("Dupe.SlotChanged", tonumber(tostring(value):match("%d+")))
 	end)
+	dupeSection:SettingSlider({
+		name = "Load Delay", icon = "#", min = 1, max = 15, default = 6, step = 1, suffix = "s",
+		flag = "Dupe Delay",
+		callback = function(value) emit("Dupe.DelayChanged", value) end,
+	})
 	dupeSection:Button("Dupe Axe", function() emit("Dupe.DupeAxe") end)
 	applyDrawnIcon("Wood", ICONS.Wood)
 	applyDrawnIcon("Slot", ICONS.Slot)
