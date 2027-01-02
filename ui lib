@@ -4547,6 +4547,7 @@ return {
 			{ name = "Mode", icon = "\u{25CF}", description = "A small indicator showing which selection modes are on." },
 			{ heading = "Actions" },
 			{ name = "Teleport Speed", icon = "\u{00BB}", description = "Sets the teleport speed. The slider goes from 1 to 10, the default is 3, and it works with mouse and touch." },
+			{ name = "Truck Tp", icon = "\u{2192}", description = "When on, Teleport Items uses your truck: sit in it first, and its cargo bed takes ownership of the whole batch before the items are moved." },
 			{ name = "Teleport Items", icon = "\u{2192}", description = "Shows click feedback only. It does not move anything." },
 			{ name = "Deselect All", icon = "\u{2298}", description = "Clears the current item selection." },
 		},
@@ -4693,6 +4694,7 @@ UI.Events = {
 	["Item.LassoToggled"] = "enabled",
 	["Item.TeleportItems"] = "",
 	["Item.TeleportSpeedChanged"] = "speed",
+	["Item.TruckTpToggled"] = "enabled",
 	["Player.AntiAfk"] = "enabled",
 	["Player.Fly"] = "active",
 	["Player.HardDragger"] = "enabled",
@@ -6304,6 +6306,7 @@ do
 		local function onTeleportSpeedChanged(speed) emit("Item.TeleportSpeedChanged", speed) end
 		local function onTeleportItems() emit("Item.TeleportItems") end
 		local function onDeselectAll() emit("Item.DeselectAll") end
+		local function onTruckTpToggled(enabled) emit("Item.TruckTpToggled", enabled) end
 
 		---------------------------------------------------------------- helpers
 		local function getHolder()
@@ -6452,6 +6455,14 @@ do
 			name = "Teleport Speed", icon = "\u{00BB}", min = 1, max = 10, default = DEFAULT_TELEPORT_SPEED, step = 1,
 			callback = function(speed) onTeleportSpeedChanged(speed) end,
 		})
+
+		local truckTpToggle = actionSection:SettingToggle({
+			name = "Truck Tp", icon = "\u{2192}",
+			description = "Sit in your truck first. Items are scooped in bulk.",
+			callback = function(enabled) onTruckTpToggled(enabled) end,
+		})
+		-- lets the main script (console) set the switch without sending its event
+		UI.Display.ItemTruckTp = function(enabled) truckTpToggle:Set(enabled == true, true) end
 
 		local teleporting = false
 		local teleportButton
