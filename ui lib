@@ -24,7 +24,8 @@ end
 
 -- Everything shutdown has to undo. Scripts using the library register through library:Connect,
 -- library:OnShutdown and library.task so that library:Shutdown() can stop their work too.
-local cleanups,toggles,threads = {},{},{}
+local cleanups,toggles = {},{}
+local threads = setmetatable({}, {__mode = "k"})
 local closing = false
 local rawtask = task
 local function scheduleTracked(schedule,...)
@@ -191,6 +192,7 @@ function library:Create(id)
 	local HolderP = Instance.new("UIPadding")
 
 	Silent.Name = "MANITU"
+	Silent.ResetOnSpawn = false
 	Silent.Parent = SetParent()
 	Silent.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 
@@ -5060,7 +5062,13 @@ local removeWater = worldSettings:SettingToggle({
 
 local environment = worldTab:CreateSection("World")
 environment:Label("Place ID: " .. game.PlaceId)
-environment:Label("Clock: " .. string.format("%.2f", game:GetService("Lighting").ClockTime))
+local clockLabel = environment:Label("Clock: " .. string.format("%.2f", game:GetService("Lighting").ClockTime))
+local lastClock = 0
+library:Connect(game:GetService("RunService").Heartbeat, function()
+	if os.clock() - lastClock < 0.5 then return end
+	lastClock = os.clock()
+	clockLabel.Text = "Clock: " .. string.format("%.2f", game:GetService("Lighting").ClockTime)
+end)
 
 
 -- Teleport tab. UI ONLY: every callback below is intentionally empty. Connect the real behaviour
