@@ -3692,7 +3692,7 @@ Session.spawn(function()
 	local stash = text(canvas, "S  T  A  S  H", 210, 174, 160, 22, 18, Enum.Font.GothamBold)
 	paint(function(a) stash.TextColor3 = a:Lerp(Color3.new(1, 1, 1), 0.45) end)
 
-	notify("MANITU", "📃  V1.1")
+	notify("MANITU", "📃  V1.3")
 end)
 
 end
