@@ -4500,6 +4500,7 @@ return {
 			{ name = "Start Mod (Axe Method)", icon = "▶", description = "Press Start Mod, click your cut tree, then click your sawmill." },
 			{ name = "Stop Mod", icon = "■", description = "Stops the mod." },
 			{ name = "Mod Sawmill (Blueprint)", icon = "\u{25A3}", description = "Click your sawmill and a Wall2 blueprint is placed at its output end. Fill the blueprint with planks yourself so the modded log lands on a full surface. Press again to cancel." },
+			{ name = "Auto Sawmill", icon = "\u{25B6}", description = "Click your sawmill, then your log. The log is cut into pieces and each piece is fed into the mill. Press again to cancel." },
 			{ heading = "End Times Tree" },
 			{ name = "View End Times Tree", icon = "◎", description = "Switches between viewing the End Times tree and stopping the view." },
 			{ heading = "Live Wood Values" },
@@ -4736,6 +4737,7 @@ UI.Events = {
 	["Vehicle.SpawnerStopped"] = "",
 	["Vehicle.SpeedChanged"] = "value",
 	["Wood.AmountChanged"] = "amount",
+	["Wood.AutoSawmill"] = "",
 	["Wood.BringSelectedPlank"] = "",
 	["Wood.BringTree"] = "",
 	["Wood.ClickToCutPlank"] = "",
@@ -5585,6 +5587,14 @@ UI.Display.ModState = setModState
 	UI.Display.ModSawmillState = function(active)
 		modSawmillButton:ChangeText(active and "Cancel Mod Sawmill" or MOD_SAWMILL_TEXT)
 		if modSawmillHover then modSawmillHover:SetActive(active == true) end
+	end
+	local AUTO_SAWMILL_TEXT = "Auto Sawmill"
+	local autoSawmillButton = modSection:Button(AUTO_SAWMILL_TEXT, function() emit("Wood.AutoSawmill") end)
+	local autoSawmillHover = makeInteractive(findButton(modFrame, AUTO_SAWMILL_TEXT))
+	-- the main script calls this: true while the run is active, so the button turns into Cancel
+	UI.Display.AutoSawmillState = function(active)
+		autoSawmillButton:ChangeText(active and "Cancel Auto Sawmill" or AUTO_SAWMILL_TEXT)
+		if autoSawmillHover then autoSawmillHover:SetActive(active == true) end
 	end
 
 	---------------------------------------------------------------- 🌋 END TIMES TREE
