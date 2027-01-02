@@ -4564,6 +4564,9 @@ return {
 			{ name = "X, Y and Z", icon = "\u{2194}", description = "The grid width, height and depth, from 1 to 25 each." },
 			{ name = "Speed", icon = "\u{00BB}", description = "How fast sorting runs, from 1 (slow) to 10 (fast)." },
 			{ name = "Rotate Grid", icon = "\u{21BB}", description = "Turns the grid 0, 90, 180 and 270 degrees." },
+			{ name = "Rotate Item (Y)", icon = "\u{21BB}", description = "Turns every item 90 degrees around its own vertical (Y) axis. Each press adds another turn; clearing the selection resets it." },
+			{ name = "Rotate Item (X)", icon = "\u{21BB}", description = "Tips every item 90 degrees around its own X axis, onto its side. Combine it with Rotate Item (Y) to reach every upright and lying position." },
+			{ name = "Pyramid Mode", icon = "\u{25B2}", description = "Stacks the items as a pyramid: every layer is one smaller on X and Z than the one below, and Y is not used." },
 			{ name = "Grid Preview", icon = "\u{25A6}", description = "A picture of the grid. Tap it to place or lift the grid. Bright blocks are filled by the selected items." },
 			{ name = "Clear Selection & Grid", icon = "\u{2298}", description = "Clears the selected item and the grid placement. Your sliders and rotation stay as they are." },
 			{ heading = "Sort" },
@@ -4715,6 +4718,8 @@ UI.Events = {
 	["Sorter.Cleared"] = "",
 	["Sorter.GridChanged"] = "x, y, z",
 	["Sorter.GridPlacedChanged"] = "placed",
+	["Sorter.ItemRotated"] = "axis",
+	["Sorter.PyramidChanged"] = "enabled",
 	["Sorter.Rotated"] = "degrees",
 	["Sorter.SelectModeChanged"] = "enabled",
 	["Sorter.SortStarted"] = "",
@@ -6833,6 +6838,8 @@ do
 		local STOP_TEXT = E("\u{26D4}", "Stop")
 		local CLEAR_TEXT = "Clear Selection & Grid"
 		local ROTATE_TEXT = "Rotate Grid"
+		local ROTATE_ITEM_Y_TEXT = "Rotate Item (Y)"
+		local ROTATE_ITEM_X_TEXT = "Rotate Item (X)"
 		local SPEED_TITLE = "Speed (1=slow 10=fast)"
 
 		---------------------------------------------------------------- callbacks (all empty for now)
@@ -6841,6 +6848,8 @@ do
 		local function onGridChanged(x, y, z) emit("Sorter.GridChanged", x, y, z) end
 		local function onSpeedChanged(speed) emit("Sorter.SpeedChanged", speed) end
 		local function onRotated(degrees) emit("Sorter.Rotated", degrees) end
+		local function onPyramidChanged(enabled) emit("Sorter.PyramidChanged", enabled) end
+		local function onItemRotated(axis) emit("Sorter.ItemRotated", axis) end
 		local function onGridPlacedChanged(placed) emit("Sorter.GridPlacedChanged", placed) end
 		local function onSortStarted() emit("Sorter.SortStarted") end
 		local function onSortStopped() emit("Sorter.SortStopped") end
@@ -6849,6 +6858,8 @@ do
 		---------------------------------------------------------------- local UI state (nothing here reads or changes the game)
 		local gridX, gridY, gridZ, speed = DEFAULT_X, DEFAULT_Y, DEFAULT_Z, DEFAULT_SPEED
 		local rotation = 0 -- 0, 90, 180 or 270
+		local pyramid = false -- Pyramid Mode: layers shrink by one on X and Z, Y is not used
+		local itemRotLabel = "none" -- orientation of the items, pushed by the main script (UI.Display.SorterItemRotation)
 		local targetPlayer = player.Name
 		local item, itemCursor = nil, 0 -- the selected placeholder item
 		local gridPlaced = false
@@ -6857,7 +6868,7 @@ do
 		local sortToken, sortCount, sortTotal, sortShown = 0, 0, 0, false
 
 		local render, renderProgress
-		local selectClicked, itemPicked, gridTapped, rotateClicked, sortClicked, stopClicked, clearClicked
+		local selectClicked, itemPicked, gridTapped, rotateClicked, rotateItemClicked, sortClicked, stopClicked, clearClicked
 		local setStat, setProgress, setStatus
 		local selectHandle, selectColor, rotateHandle, sortColor
 		local pickName, pickDetail, pickChipText, pickChipStroke, pickHit
@@ -6945,13 +6956,28 @@ do
 		-- Rotation interaction (stands in for the R key; no keyboard input is read): cycles 0, 90, 180, 270 degrees.
 		rotateHandle = gridSection:Button(ROTATE_TEXT, function() rotateClicked() end)
 		K.makeColorButton(findButton(gridFrame, ROTATE_TEXT), PAL.neutral)
+		-- Item rotation: 90 degrees per press around the item's own Y or X axis, applied to every sorted item.
+		gridSection:Button(ROTATE_ITEM_Y_TEXT, function() rotateItemClicked("Y") end)
+		K.makeColorButton(findButton(gridFrame, ROTATE_ITEM_Y_TEXT), PAL.neutral)
+		gridSection:Button(ROTATE_ITEM_X_TEXT, function() rotateItemClicked("X") end)
+		K.makeColorButton(findButton(gridFrame, ROTATE_ITEM_X_TEXT), PAL.neutral)
+		gridSection:SettingToggle({
+			name = "Pyramid Mode", icon = "\u{25B2}", flag = "Sorter Pyramid",
+			description = "Each layer is one smaller on X and Z. Y is not used.",
+			callback = function(enabled)
+				pyramid = enabled
+				if mode ~= "sorting" then sortShown = false end
+				render()
+				onPyramidChanged(enabled)
+			end,
+		})
 
 		---------------------------------------------------------------- GRID PREVIEW + CLEAR
 		-- Frames only. Tap the preview to place or lift the grid. Bright blocks are filled by the selected items, dim
 		-- blocks are empty slots, the light bar marks the front of the grid. At most 12 x 12 x 3 blocks are drawn.
 		local previewSection, previewFrame = newSection("Grid Preview")
 		if previewFrame then
-			local card = makeCard(previewFrame, "GridPreview", 206)
+			local card = makeCard(previewFrame, "GridPreview", 220)
 			makeLabel(card, "Caption", "Grid Preview", 12, 9, 100, 16, Enum.Font.GothamMedium, 11, T.muted)
 			local chip = Instance.new("Frame")
 			chip.Name = "BlockCount"; chip.Parent = card; chip.BorderSizePixel = 0
@@ -6999,7 +7025,7 @@ do
 			placeHit.Size = UDim2.fromScale(1, 1); placeHit.Visible = false
 			placeHit.Activated:Connect(function() gridTapped() end) -- mouse and touch
 
-			previewNote = makeLabel(card, "Note", "", 12, 172, 192, 30, Enum.Font.GothamMedium, 11, T.muted)
+			previewNote = makeLabel(card, "Note", "", 12, 172, 192, 44, Enum.Font.GothamMedium, 11, T.muted)
 			previewNote.TextWrapped = true; previewNote.TextTruncate = Enum.TextTruncate.None; previewNote.TextYAlignment = Enum.TextYAlignment.Top
 		end
 		previewSection:Button(CLEAR_TEXT, function() clearClicked() end)
@@ -7019,6 +7045,21 @@ do
 
 		---------------------------------------------------------------- derived state
 		local function itemCount() return item and item.count or 0 end
+		local function slotTotal() -- how many items the grid can hold
+			if pyramid then
+				local total, layer = 0, 0
+				while gridX - layer > 0 and gridZ - layer > 0 do
+					total += (gridX - layer) * (gridZ - layer)
+					layer += 1
+				end
+				return math.max(total, 1)
+			end
+			return gridX * gridY * gridZ
+		end
+		local function gridText() -- "4x1x4", or "Pyr 4x4" in pyramid mode
+			if pyramid then return ("Pyr %d\u{00D7}%d"):format(gridX, gridZ) end
+			return ("%d\u{00D7}%d\u{00D7}%d"):format(gridX, gridY, gridZ)
+		end
 		local function effectiveMode()
 			if mode ~= "base" then return mode end
 			if item and gridPlaced then return "ready" end
@@ -7028,7 +7069,7 @@ do
 		end
 		local function statusInfo(current)
 			if current == "sorting" then
-				return E("\u{26A1}", ("Sorting... | %dx%dx%d | %d\u{00B0} | Spd %d"):format(gridX, gridY, gridZ, rotation, speed)), T.purple, true
+				return E("\u{26A1}", ("Sorting... | %s | %d\u{00B0} | Spd %d"):format(gridText(), rotation, speed)), T.purple, true
 			elseif current == "selecting" then
 				return E("\u{1F5B1}\u{FE0F}", "Click an item in the world..."), T.amber, true
 			elseif current == "placing" then
@@ -7045,10 +7086,13 @@ do
 			return "Idle", T.muted, false
 		end
 		local function noteText(current)
-			if current == "selecting" then return "Pick an item first; the preview shows how many slots it fills." end
-			if current == "sorting" then return "Sorting preview is running. Press Stop to cancel it." end
-			if gridPlaced then return "Grid placed. Tap the preview to lift it again. The light bar marks the front." end
-			return "Tap the preview to place the grid. The light bar marks the front."
+			local text
+			if current == "selecting" then text = "Pick an item first; the preview shows how many slots it fills."
+			elseif current == "sorting" then text = "Sorting preview is running. Press Stop to cancel it."
+			elseif gridPlaced then text = "Grid placed. Tap the preview to lift it again. The light bar marks the front."
+			else text = "Tap the preview to place the grid. The light bar marks the front." end
+			if itemRotLabel ~= "none" then text ..= "\nItem rotation: " .. itemRotLabel end
+			return text
 		end
 
 		---------------------------------------------------------------- preview drawing
@@ -7058,7 +7102,13 @@ do
 			if rotation == 90 or rotation == 270 then cols, rows = gridZ, gridX end
 			local showCols = math.min(cols, PREVIEW_MAX_COLS)
 			local showRows = math.min(rows, PREVIEW_MAX_ROWS)
-			local layers = math.min(gridY, PREVIEW_MAX_LAYERS)
+			local layers = math.min(pyramid and math.min(cols, rows) or gridY, PREVIEW_MAX_LAYERS)
+			local function layerDims(layer) -- blocks drawn on one layer: a pyramid layer is one smaller per layer
+				if pyramid then
+					return math.min(cols - (layer - 1), PREVIEW_MAX_COLS), math.min(rows - (layer - 1), PREVIEW_MAX_ROWS)
+				end
+				return showCols, showRows
+			end
 			local layerStep = 5
 			local lift = (layers - 1) * layerStep
 			local cell = math.floor(math.clamp(math.min((SCENE_W - 28 - lift) / showCols, (SCENE_H - 44 - lift) / showRows), 5, 24))
@@ -7066,21 +7116,27 @@ do
 			local left = math.floor((SCENE_W - gridW - lift) / 2)
 			local top = math.floor((SCENE_H - gridH - lift) / 2) + lift
 			local size = math.max(cell - 1, 2)
-			local shownTotal = showCols * showRows * layers
-			local fraction = math.min(itemCount() / (gridX * gridY * gridZ), 1)
+			local shownTotal = 0
+			for layer = 1, layers do
+				local layerCols, layerRows = layerDims(layer)
+				shownTotal += layerCols * layerRows
+			end
+			local fraction = math.min(itemCount() / slotTotal(), 1)
 			local occupied = 0
 			if fraction > 0 then occupied = math.max(math.ceil(fraction * shownTotal - 1e-6), 1) end
 			local index = 0
 			for layer = 1, PREVIEW_MAX_LAYERS do
 				local shade = layers > 1 and (layers - layer) / (layers - 1) * .5 or 0
 				local color = T.purple:Lerp(T.accent, shade)
+				local layerCols, layerRows = layerDims(layer)
+				local inset = pyramid and (layer - 1) * cell / 2 or 0 -- a pyramid layer starts half a block further in
 				for row = 1, PREVIEW_MAX_ROWS do
 					for col = 1, PREVIEW_MAX_COLS do
 						local block = blockPool[(layer - 1) * PREVIEW_MAX_ROWS * PREVIEW_MAX_COLS + (row - 1) * PREVIEW_MAX_COLS + col]
-						if layer <= layers and row <= showRows and col <= showCols then
+						if layer <= layers and row <= layerRows and col <= layerCols then
 							index += 1
 							block.Visible = true
-							block.Position = UDim2.fromOffset(left + (col - 1) * cell + (layer - 1) * layerStep, top + (row - 1) * cell - (layer - 1) * layerStep)
+							block.Position = UDim2.fromOffset(left + inset + (col - 1) * cell + (layer - 1) * layerStep, top + inset + (row - 1) * cell - (layer - 1) * layerStep)
 							block.Size = UDim2.fromOffset(size, size)
 							block.BackgroundColor3 = color
 							block.BackgroundTransparency = index <= occupied and 0 or .45
@@ -7118,7 +7174,7 @@ do
 			if current == "sorting" or sortShown then
 				setProgress(sortCount, sortTotal)
 			else
-				setProgress(0, gridX * gridY * gridZ)
+				setProgress(0, slotTotal())
 			end
 		end
 
@@ -7127,10 +7183,10 @@ do
 			local current = effectiveMode()
 			local selecting = current == "selecting"
 			local count = itemCount()
-			local total = gridX * gridY * gridZ
+			local total = slotTotal()
 
 			setStat("selected", tostring(count), count > 0 and T.purple or T.textcolor)
-			setStat("grid", ("%d\u{00D7}%d\u{00D7}%d"):format(gridX, gridY, gridZ))
+			setStat("grid", gridText())
 			setStat("rotation", rotation .. "\u{00B0}", rotation ~= 0 and T.purple or T.textcolor)
 			setStat("speed", tostring(speed))
 
@@ -7161,7 +7217,7 @@ do
 
 			if previewChipText then previewChipText.Text = ("%d block%s"):format(total, total == 1 and "" or "s") end
 			if previewDims then
-				previewDims.Text = ("%d\u{00D7}%d\u{00D7}%d \u{00B7} %d\u{00B0}"):format(gridX, gridY, gridZ, rotation) .. (count > 0 and (" \u{00B7} " .. count .. " items") or "")
+				previewDims.Text = gridText() .. (" \u{00B7} %d\u{00B0}"):format(rotation) .. (count > 0 and (" \u{00B7} " .. count .. " items") or "")
 			end
 			if blockLayer then paint(blockLayer, { GroupTransparency = gridPlaced and 0 or .25 }, .2) end
 			if sceneStroke then paint(sceneStroke, { Color = (current == "placing" or current == "gridplaced" or current == "idle" or current == "ready") and T.purple:Lerp(T.outline, .6) or T.outline }, .15) end
@@ -7202,11 +7258,14 @@ do
 			render()
 			onRotated(rotation)
 		end
+		rotateItemClicked = function(axis) -- the main script owns the item orientation and reports it back
+			onItemRotated(axis)
+		end
 		sortClicked = function()
 			if mode == "sorting" then return end -- only one simulated session at a time
 			sortToken += 1
 			local token = sortToken
-			sortTotal = gridX * gridY * gridZ
+			sortTotal = slotTotal()
 			sortCount = 0
 			sortShown = true
 			mode = "sorting"
@@ -7237,8 +7296,9 @@ if connected("Sorter.SortStarted") then return end
 		end
 		UI.Display.SorterPlayers = function(names) sorterPlayers:SetList(names) end
 UI.Display.SorterState = function()
-	return { x = gridX, y = gridY, z = gridZ, speed = speed, rotation = rotation, item = item, target = targetPlayer }
+	return { x = gridX, y = gridY, z = gridZ, speed = speed, rotation = rotation, item = item, target = targetPlayer, pyramid = pyramid, itemRotation = itemRotLabel }
 end
+UI.Display.SorterItemRotation = function(label) itemRotLabel = tostring(label or "none"); render() end
 UI.Display.SorterItem = function(name, category, count)
 	assert(CATEGORIES[category], "category must be boxed, loose or axe")
 	item = { name = name, category = category, count = count }; mode = "base"; render()
@@ -7249,6 +7309,7 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 			sortToken += 1
 			sortCount, sortShown = 0, false
 			item, itemCursor = nil, 0
+			itemRotLabel = "none" -- the main script resets the item orientation on Clear as well
 			gridPlaced = false
 			mode = "cleared"
 			render()
