@@ -4585,7 +4585,8 @@ return {
 			{ name = "Total Cost", icon = "$", description = "The item price times the amount, or Price unknown when an item has no price." },
 			{ heading = "Actions" },
 			{ name = "Start AutoBuy", icon = "\u{25B6}", description = "Needs a store and an item. Buys the chosen amount one by one and shows progress and the current step." },
-			{ name = "Stop", icon = "\u{25A0}", description = "Stops buying and takes you back to where you started." },
+			{ name = "Buy Rukiry Axe", icon = "\u{2692}", description = "Buys the Can of Worms, the Bag of Sand and the Light Bulb, opens each box, puts the items on their spots and picks up the finished Rukiry Axe. Needs no store or item selection." },
+			{ name = "Stop", icon = "\u{25A0}", description = "Stops buying (also the Rukiry Axe run) and takes you back to where you started." },
 			{ name = "AutoBuy Status", icon = "\u{25C8}", description = "Shows what the tab is doing right now, such as Ready, Buying or Done." },
 		},
 	},
@@ -4667,6 +4668,7 @@ UI.Events = {
 	["Autobuy.OpenBoxToggled"] = "enabled",
 	["Autobuy.SpeedChanged"] = "speed",
 	["Autobuy.StartAutoBuy"] = "storeName, entry, amount",
+	["Autobuy.StartRukiryAxe"] = "",
 	["Autobuy.StopAutoBuy"] = "",
 	["Autobuy.StoreSelected"] = "storeName",
 	["Autobuy.TruckBuyToggled"] = "enabled",
@@ -7267,6 +7269,7 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 		local DASH = "\u{2014}"
 		local START_TEXT = E("\u{1F6D2}", "Start AutoBuy")
 		local STOP_TEXT = E("\u{26D4}", "Stop")
+		local RUKIRY_TEXT = E("\u{1FA93}", "Buy Rukiry Axe")
 		local OPEN_BOX_TEXT = "Open Box After Purchase"
 		local ACTIVE_TEXT = USE_EMOJI_LABELS and "Active \u{2705}" or "Active"
 		local TONES = { red = T.red, amber = T.amber, green = T.green, purple = T.purple, muted = T.muted }
@@ -7287,6 +7290,7 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 		local rowMap = {}
 		local amount = DEFAULT_AMOUNT
 		local buying, stage = false, nil
+		local runLabel -- what the running purchase is called when it is not the selected item (the Rukiry Axe run)
 		local message, messageToken = nil, 0
 
 		local render, storeSelected, itemSelected, startClicked, stopClicked
@@ -7385,13 +7389,19 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 		---------------------------------------------------------------- ACTIONS
 		local actionSection, actionFrame = newSection(E("\u{26A1}", "Actions"))
 		actionSection:Button(START_TEXT, function() startClicked() end)
+		actionSection:Button(RUKIRY_TEXT, function()
+			if buying then return end
+			clearMessage()
+			emit("Autobuy.StartRukiryAxe")
+		end)
 		actionSection:Button(STOP_TEXT, function() stopClicked() end)
 		startColor = K.makeColorButton(findButton(actionFrame, START_TEXT), PAL.green)
+		K.makeColorButton(findButton(actionFrame, RUKIRY_TEXT), PAL.neutral)
 		K.makeColorButton(findButton(actionFrame, STOP_TEXT), PAL.red)
 
 		---------------------------------------------------------------- rendering
 		local function statusInfo()
-			if buying then return E("\u{1F6D2}", "Buying " .. (item and item.name or "") .. (stage and (": " .. stage) or "...")), T.purple, true end
+			if buying then return E("\u{1F6D2}", "Buying " .. (runLabel or (item and item.name) or "") .. (stage and (": " .. stage) or "...")), T.purple, true end
 			if message then return message.text, message.tone, false end
 			if not storeName then return "Idle | Pick a store & item", T.muted, false end
 			if not item then return E("\u{1F3EA}", storeName .. " | Pick an item"), T.purple, false end
@@ -7400,7 +7410,7 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 
 		render = function()
 			setStat("store", storeName or DASH)
-			setStat("item", item and item.name or DASH)
+			setStat("item", (buying and runLabel) or (item and item.name) or DASH)
 			setStat("amount", tostring(buying and runTotal or amount))
 			setStat("status", buying and ACTIVE_TEXT or "Idle", buying and T.green or T.textcolor)
 			if totalValue then
@@ -7492,6 +7502,7 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 		UI.Display.AutobuyState = function(state)
 			buying = state.buying == true
 			stage = state.stage
+			runLabel = buying and state.label or nil
 			if buying and state.total then runTotal = state.total end
 			render()
 		end
