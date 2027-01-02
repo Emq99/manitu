@@ -4500,7 +4500,6 @@ return {
 			{ name = "Start Mod (Axe Method)", icon = "▶", description = "Press Start Mod, click your cut tree, then click your sawmill." },
 			{ name = "Stop Mod", icon = "■", description = "Stops the mod." },
 			{ name = "Mod Sawmill (Blueprint)", icon = "\u{25A3}", description = "Click your sawmill and a Wall2 blueprint is placed at its output end. Fill the blueprint with planks yourself so the modded log lands on a full surface. Press again to cancel." },
-			{ name = "Auto Sawmill", icon = "\u{25B6}", description = "Click your sawmill, then your log. The log is cut into pieces and each piece is fed into the mill. Press again to cancel." },
 			{ heading = "End Times Tree" },
 			{ name = "View End Times Tree", icon = "◎", description = "Switches between viewing the End Times tree and stopping the view." },
 			{ heading = "Live Wood Values" },
@@ -4556,24 +4555,22 @@ return {
 	},
 
 	Sorter = {
-		description = "Stacks items into a grid: pick a player, pick an item, set the grid size and speed, then sort. This tab is a visual preview for now; nothing in the game is touched.",
+		description = "Stacks items into a grid: click an item to select every matching item of its owner, set the grid, drop the grid in the world, then sort. Items are moved with the Item tab's engine, so its Teleport Speed slider and Truck Tp switch apply.",
 		features = {
 			{ heading = "Overview" },
-			{ name = "Sorter Statistics", icon = "#", description = "Four cards showing the selected item count, the grid size, the rotation and the speed. They update as you change the settings." },
+			{ name = "Sorter Statistics", icon = "#", description = "Four cards showing the selected item count, the grid size, the rotation and how many slots the grid has. They update as you change the settings." },
 			{ heading = "Setup" },
-			{ name = "Target Player", icon = "\u{25CF}", description = "Pick who the items go to. You are listed first and highlighted." },
-			{ name = "Click to Select Items", icon = "\u{2196}", description = "Turns item selection on or off. While it is on, tap the Selected Item panel to pick a placeholder item." },
+			{ name = "Click to Select Items", icon = "\u{2196}", description = "Turns item selection on or off. While it is on, click an item in the world: every matching item of the same owner is selected and the grid ghost follows your aim." },
 			{ name = "X, Y and Z", icon = "\u{2194}", description = "The grid width, height and depth, from 1 to 25 each." },
-			{ name = "Speed", icon = "\u{00BB}", description = "How fast sorting runs, from 1 (slow) to 10 (fast)." },
 			{ name = "Rotate Grid", icon = "\u{21BB}", description = "Turns the grid 0, 90, 180 and 270 degrees." },
 			{ name = "Rotate Item (Y)", icon = "\u{21BB}", description = "Turns every item 90 degrees around its own vertical (Y) axis. Each press adds another turn; clearing the selection resets it." },
 			{ name = "Rotate Item (X)", icon = "\u{21BB}", description = "Tips every item 90 degrees around its own X axis, onto its side. Combine it with Rotate Item (Y) to reach every upright and lying position." },
 			{ name = "Pyramid Mode", icon = "\u{25B2}", description = "Stacks the items as a pyramid: every layer is one smaller on X and Z than the one below, and Y is not used." },
-			{ name = "Grid Preview", icon = "\u{25A6}", description = "A picture of the grid. Tap it to place or lift the grid. Bright blocks are filled by the selected items." },
-			{ name = "Clear Selection & Grid", icon = "\u{2298}", description = "Clears the selected item and the grid placement. Your sliders and rotation stay as they are." },
+			{ name = "Grid Preview", icon = "\u{25A6}", description = "A picture of the grid. Tap it to lift the grid or to start placing it. Bright blocks are filled by the selected items." },
+			{ name = "Clear Selection & Grid", icon = "\u{2298}", description = "Clears the selected item and the grid placement and stops a running sort. Your sliders and grid rotation stay as they are." },
 			{ heading = "Sort" },
-			{ name = "Sort Items", icon = "\u{25B6}", description = "Runs a simulated sort with a progress bar. Only one run at a time." },
-			{ name = "Stop", icon = "\u{25A0}", description = "Stops the simulated sort." },
+			{ name = "Sort Items", icon = "\u{25B6}", description = "Moves the selected items into the grid, lowest layer first. Only one run at a time." },
+			{ name = "Stop", icon = "\u{25A0}", description = "Stops a running sort." },
 			{ name = "Sorter Status", icon = "\u{25C8}", description = "Shows what the tab is doing right now, such as Idle, Ready or Sorting." },
 		},
 	},
@@ -4726,8 +4723,6 @@ UI.Events = {
 	["Sorter.SelectModeChanged"] = "enabled",
 	["Sorter.SortStarted"] = "",
 	["Sorter.SortStopped"] = "",
-	["Sorter.SpeedChanged"] = "speed",
-	["Sorter.TargetPlayerSelected"] = "name",
 	["Teleport.Location"] = "location",
 	["Teleport.PlayerSelected"] = "playerName",
 	["Teleport.ToPlayer"] = "",
@@ -4737,7 +4732,6 @@ UI.Events = {
 	["Vehicle.SpawnerStopped"] = "",
 	["Vehicle.SpeedChanged"] = "value",
 	["Wood.AmountChanged"] = "amount",
-	["Wood.AutoSawmill"] = "",
 	["Wood.BringSelectedPlank"] = "",
 	["Wood.BringTree"] = "",
 	["Wood.ClickToCutPlank"] = "",
@@ -5587,14 +5581,6 @@ UI.Display.ModState = setModState
 	UI.Display.ModSawmillState = function(active)
 		modSawmillButton:ChangeText(active and "Cancel Mod Sawmill" or MOD_SAWMILL_TEXT)
 		if modSawmillHover then modSawmillHover:SetActive(active == true) end
-	end
-	local AUTO_SAWMILL_TEXT = "Auto Sawmill"
-	local autoSawmillButton = modSection:Button(AUTO_SAWMILL_TEXT, function() emit("Wood.AutoSawmill") end)
-	local autoSawmillHover = makeInteractive(findButton(modFrame, AUTO_SAWMILL_TEXT))
-	-- the main script calls this: true while the run is active, so the button turns into Cancel
-	UI.Display.AutoSawmillState = function(active)
-		autoSawmillButton:ChangeText(active and "Cancel Auto Sawmill" or AUTO_SAWMILL_TEXT)
-		if autoSawmillHover then autoSawmillHover:SetActive(active == true) end
 	end
 
 	---------------------------------------------------------------- 🌋 END TIMES TREE
@@ -6824,10 +6810,10 @@ do
 		return K
 	end
 
-	-- Sorter tab. UI ONLY: nothing in this block touches the game (no item sorting, player targeting, Workspace
-	-- scanning, item movement, raycasting, remotes or character changes). The grid preview is drawn with frames
-	-- inside the tab, never with Parts. Items and players below are mock data. Connect real behaviour later inside
-	-- the on... functions; each one is called with the new value or state.
+	-- Sorter tab. The hub only draws and reports: nothing in this block touches the game. The main script binds the
+	-- Sorter.* events and pushes the selected item, the grid placement, the item rotation and the progress back
+	-- through UI.Display. The grid preview is drawn with frames inside the tab, never with Parts. The placeholder
+	-- items below are only used while no main script is bound to Sorter.SelectModeChanged.
 	do
 		local TweenService = game:GetService("TweenService")
 		local sorterTab = ui:CreateTab("Sorter")
@@ -6838,8 +6824,7 @@ do
 		local newSection, findButton, makeLabel, makeCard = K.newSection, K.findButton, K.makeLabel, K.makeCard
 
 		---------------------------------------------------------------- placeholder data (replace later)
-		local DEFAULT_X, DEFAULT_Y, DEFAULT_Z, DEFAULT_SPEED = 4, 1, 4, 10
-		local PLACEHOLDER_PLAYERS = { player.Name, "BuilderBob", "LumberLily", "AxeAlex", "SawmillSam", "TimberTess", "CartCarl", "PlankPaige", "StackSteve" }
+		local DEFAULT_X, DEFAULT_Y, DEFAULT_Z = 4, 1, 4
 		local CATEGORIES = {
 			boxed = { label = E("\u{1F4E6}", "Boxed item"), tone = T.purple },
 			loose = { label = E("\u{1FA93}", "Loose item"), tone = T.amber },
@@ -6860,13 +6845,10 @@ do
 		local ROTATE_TEXT = "Rotate Grid"
 		local ROTATE_ITEM_Y_TEXT = "Rotate Item (Y)"
 		local ROTATE_ITEM_X_TEXT = "Rotate Item (X)"
-		local SPEED_TITLE = "Speed (1=slow 10=fast)"
 
 		---------------------------------------------------------------- callbacks (all empty for now)
-		local function onTargetPlayerSelected(name) emit("Sorter.TargetPlayerSelected", name) end
 		local function onSelectModeChanged(enabled) emit("Sorter.SelectModeChanged", enabled) end
 		local function onGridChanged(x, y, z) emit("Sorter.GridChanged", x, y, z) end
-		local function onSpeedChanged(speed) emit("Sorter.SpeedChanged", speed) end
 		local function onRotated(degrees) emit("Sorter.Rotated", degrees) end
 		local function onPyramidChanged(enabled) emit("Sorter.PyramidChanged", enabled) end
 		local function onItemRotated(axis) emit("Sorter.ItemRotated", axis) end
@@ -6876,11 +6858,10 @@ do
 		local function onCleared() emit("Sorter.Cleared") end
 
 		---------------------------------------------------------------- local UI state (nothing here reads or changes the game)
-		local gridX, gridY, gridZ, speed = DEFAULT_X, DEFAULT_Y, DEFAULT_Z, DEFAULT_SPEED
+		local gridX, gridY, gridZ = DEFAULT_X, DEFAULT_Y, DEFAULT_Z
 		local rotation = 0 -- 0, 90, 180 or 270
 		local pyramid = false -- Pyramid Mode: layers shrink by one on X and Z, Y is not used
 		local itemRotLabel = "none" -- orientation of the items, pushed by the main script (UI.Display.SorterItemRotation)
-		local targetPlayer = player.Name
 		local item, itemCursor = nil, 0 -- the selected placeholder item
 		local gridPlaced = false
 		-- base = derived from item and gridPlaced, selecting, sorting, stopped, cleared
@@ -6900,22 +6881,8 @@ do
 			{ key = "selected", caption = "Selected", value = "0" },
 			{ key = "grid", caption = "Grid", value = "4\u{00D7}1\u{00D7}4" },
 			{ key = "rotation", caption = "Rotation", value = "0\u{00B0}" },
-			{ key = "speed", caption = "Speed", value = "10" },
+			{ key = "slots", caption = "Slots", value = "16" },
 		}) or function() end
-
-		---------------------------------------------------------------- TARGET PLAYER
-		local playerSection, playerFrame = newSection(E("\u{1F464}", "Target Player"))
-		local playerStyle
-		local sorterPlayers = playerSection:DropDown("Player", PLACEHOLDER_PLAYERS, false, function(name)
-			targetPlayer = name
-			if playerStyle then playerStyle.repaint() end
-			onTargetPlayerSelected(name)
-		end)
-		playerStyle = K.enhanceDropdown(playerFrame, "Player", function() return targetPlayer end)
-		if playerStyle then
-			playerStyle.field.Text = targetPlayer -- the local player is listed first and starts selected
-			playerStyle.repaint()
-		end
 
 		---------------------------------------------------------------- CLICK ITEM TO SORT
 		local selectSection, selectFrame = newSection(E("\u{1F5B1}\u{FE0F}", "Click Item to Sort"))
@@ -6950,7 +6917,7 @@ do
 		end
 
 		---------------------------------------------------------------- STACK GRID
-		local gridSection, gridFrame = newSection(E("\u{1F4E6}", "Stack Grid (X \u{00B7} Y \u{00B7} Z) | R = Rotate"))
+		local gridSection, gridFrame = newSection(E("\u{1F4E6}", "Stack Grid (X \u{00B7} Y \u{00B7} Z)"))
 		local function gridChanged()
 			if mode ~= "sorting" then sortShown = false end
 			render()
@@ -6968,11 +6935,6 @@ do
 			name = "Z (Depth)", icon = "\u{2197}", min = 1, max = 25, default = DEFAULT_Z, step = 1, flag = "Sorter Z",
 			callback = function(value) gridZ = value; gridChanged() end,
 		})
-		gridSection:SettingSlider({
-			name = SPEED_TITLE, icon = "\u{00BB}", min = 1, max = 10, default = DEFAULT_SPEED, step = 1, flag = "Sorter Speed",
-			callback = function(value) speed = value; render(); onSpeedChanged(value) end,
-		})
-		K.wrapSliderTitle(gridFrame, SPEED_TITLE)
 		-- Rotation interaction (stands in for the R key; no keyboard input is read): cycles 0, 90, 180, 270 degrees.
 		rotateHandle = gridSection:Button(ROTATE_TEXT, function() rotateClicked() end)
 		K.makeColorButton(findButton(gridFrame, ROTATE_TEXT), PAL.neutral)
@@ -7089,11 +7051,11 @@ do
 		end
 		local function statusInfo(current)
 			if current == "sorting" then
-				return E("\u{26A1}", ("Sorting... | %s | %d\u{00B0} | Spd %d"):format(gridText(), rotation, speed)), T.purple, true
+				return E("\u{26A1}", ("Sorting... | %s | %d\u{00B0}"):format(gridText(), rotation)), T.purple, true
 			elseif current == "selecting" then
 				return E("\u{1F5B1}\u{FE0F}", "Click an item in the world..."), T.amber, true
 			elseif current == "placing" then
-				return E("\u{1F4CD}", "Click in world to place grid | R = rotate"), T.amber, true
+				return E("\u{1F4CD}", "Click in world to place grid"), T.amber, true
 			elseif current == "gridplaced" then
 				return ("Grid placed | Select items then %s"):format(USE_EMOJI_LABELS and "\u{25B6}" or "Sort Items"), T.purple, false
 			elseif current == "ready" then
@@ -7208,7 +7170,7 @@ do
 			setStat("selected", tostring(count), count > 0 and T.purple or T.textcolor)
 			setStat("grid", gridText())
 			setStat("rotation", rotation .. "\u{00B0}", rotation ~= 0 and T.purple or T.textcolor)
-			setStat("speed", tostring(speed))
+			setStat("slots", tostring(total))
 
 			if selectHandle then selectHandle:ChangeText(selecting and SELECTING_TEXT or SELECT_TEXT) end
 			if selectColor then selectColor:SetPalette(selecting and PAL.green or PAL.neutral) end
@@ -7293,7 +7255,7 @@ do
 			onSortStarted()
 if connected("Sorter.SortStarted") then return end
 			task.spawn(function()
-				local duration = 1.2 + (10 - speed) * .45 -- seconds; slower speeds take longer
+				local duration = 1.6 -- seconds; only used while no main script is bound to Sorter.SortStarted
 				local started = os.clock()
 				while token == sortToken do
 					local fraction = math.min((os.clock() - started) / duration, 1)
@@ -7314,18 +7276,22 @@ if connected("Sorter.SortStarted") then return end
 			render()
 			onSortStopped()
 		end
-		UI.Display.SorterPlayers = function(names) sorterPlayers:SetList(names) end
 UI.Display.SorterState = function()
-	return { x = gridX, y = gridY, z = gridZ, speed = speed, rotation = rotation, item = item, target = targetPlayer, pyramid = pyramid, itemRotation = itemRotLabel }
+	return { x = gridX, y = gridY, z = gridZ, rotation = rotation, item = item, pyramid = pyramid, itemRotation = itemRotLabel, gridPlaced = gridPlaced }
 end
 UI.Display.SorterItemRotation = function(label) itemRotLabel = tostring(label or "none"); render() end
+UI.Display.SorterGridPlaced = function(placed) -- the main script dropped or lifted the grid in the world; no event is sent back
+	gridPlaced = placed == true
+	if mode ~= "sorting" and mode ~= "selecting" then mode = "base" end
+	render()
+end
 UI.Display.SorterItem = function(name, category, count)
 	assert(CATEGORIES[category], "category must be boxed, loose or axe")
 	item = { name = name, category = category, count = count }; mode = "base"; render()
 end
 UI.Display.SortProgress = function(count, total) sortCount, sortTotal, sortShown = count, total, true; renderProgress() end
 UI.Display.SortDone = function() mode = "base"; render() end
-clearClicked = function() -- the slider values, speed and rotation stay as they are
+clearClicked = function() -- the slider values and the grid rotation stay as they are
 			sortToken += 1
 			sortCount, sortShown = 0, false
 			item, itemCursor = nil, 0
