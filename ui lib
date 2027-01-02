@@ -4669,7 +4669,6 @@ UI.Events = {
 	["Autobuy.StartAutoBuy"] = "storeName, entry, amount",
 	["Autobuy.StopAutoBuy"] = "",
 	["Autobuy.StoreSelected"] = "storeName",
-	["Autobuy.TruckBatchChanged"] = "count",
 	["Autobuy.TruckBuyToggled"] = "enabled",
 	["Build.BlueprintSelected"] = "",
 	["Build.PlacePlank"] = "",
@@ -7246,7 +7245,7 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 	-- (section "AUTOBUY TAB"). The tab talks to it through events and display hooks.
 	--   Events sent to the main script (UI.On):
 	--     Autobuy.StoreSelected(storeName)   Autobuy.ItemSelected(entry)       Autobuy.AmountChanged(amount)
-	--     Autobuy.SpeedChanged(speed)        Autobuy.TruckBatchChanged(count)  Autobuy.OpenBoxToggled(enabled)
+	--     Autobuy.SpeedChanged(speed)        Autobuy.OpenBoxToggled(enabled)
 	--     Autobuy.TruckBuyToggled(enabled)   Autobuy.StartAutoBuy(storeName, entry, amount)   Autobuy.StopAutoBuy()
 	--     entry = { name = <item id>, price = <number or nil> }
 	--   Hooks the main script calls (UI.Display):
@@ -7351,10 +7350,6 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 		amountSection:SettingSlider({
 			name = "Buy Speed", icon = "\u{00BB}", min = 1, max = 10, default = 1, step = 0.5, flag = "AutoBuy Speed",
 			callback = function(value) emit("Autobuy.SpeedChanged", value) end,
-		})
-		amountSection:SettingSlider({
-			name = "Truck Batch", icon = "#", min = 1, max = 10, default = 4, step = 1, flag = "AutoBuy Truck Batch",
-			callback = function(value) emit("Autobuy.TruckBatchChanged", value) end,
 		})
 
 		---------------------------------------------------------------- OPTIONS + TOTAL COST
