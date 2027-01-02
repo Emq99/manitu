@@ -113,7 +113,7 @@ local function holdScroll(on)
 	end
 end
 
-local function drag(frame, hold) -- Skidded from Kiriot or Wally ~V3rmillion~
+local function drag(frame, hold) 
 	if not hold then
 		hold = frame
 	end
