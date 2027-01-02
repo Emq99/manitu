@@ -946,7 +946,8 @@ function library:Create(id)
 	function library:SelectPage(pagename)
 		local FTab
 		for i,v in next, TabHolder:GetChildren() do
-			if v:IsA("TextButton") and v:FindFirstChild("TextLabel").Text == " "..pagename then
+			local label = v:IsA("TextButton") and v:FindFirstChild("TextLabel")
+			if label and label.Text == " "..pagename then
 				FTab = v
 			end
 		end
@@ -1376,7 +1377,7 @@ function library:Create(id)
 				LabelC.Name = "LabelC"
 				LabelC.Parent = Label
 
-				function USize()
+				local function USize()
 					Label.Size = UDim2.new(Label.Size.X.Scale, Label.Size.X.Offset, 0, math.huge)
 					Label.Size = UDim2.new(Label.Size.X.Scale, Label.Size.X.Offset, 0, Label.TextBounds.Y + 24/2)
 				end
@@ -3262,7 +3263,7 @@ function Settings.Attach(library, settingsTab)
 		return label(tile, value, 12, 28, 86, 18, 14, TEXT, Enum.Font.GothamBold)
 	end
 
-	local currentHotkey, listening = Enum.KeyCode.RightShift, false
+	local currentHotkey, listening = Enum.KeyCode.LeftAlt, false
 	local executorName = "Unknown"
 	local detect = identifyexecutor or getexecutorname
 	if detect then
@@ -4517,6 +4518,23 @@ return {
 			{ name = "Select Player", icon = "☺", description = "Lists every other player in the server. The list updates when players join or leave, and the selection clears if that player leaves." },
 			{ name = "Teleport to Player", icon = "→", description = "Teleports you 3 studs above the selected player." },
 			{ name = "Teleport to Player Base", icon = "⌂", description = "Teleports you 5 studs above the selected player's base, if they have one." },
+		},
+	},
+	Dupe = {
+		description = "Duplicate your axe using one of your save slots. Choose the slot, set how long to wait for it to load, then press Dupe Axe.",
+		features = {
+			{ heading = "Dupe Axe" },
+			{ name = "Dupe Slot", icon = "▼", description = "Choose the save slot to use, from Slot 1 to Slot 6." },
+			{ name = "Load Delay", icon = "#", description = "How many seconds to wait for the slot to load. The slider goes from 1 to 15 in steps of 0.1, and the default is 6." },
+			{ name = "Dupe Axe", icon = "▶", description = "Starts the axe dupe with the slot and delay you chose." },
+		},
+	},
+	Settings = {
+		description = "Hub settings: hotkey and colour theme.",
+		features = {
+			{ name = "Overview", icon = "#", description = "Shows your theme, hotkey, executor and whether you are on mobile." },
+			{ name = "Toggle Hotkey", icon = "⌨", description = "Click the key button, then press a key. Default is Left Alt." },
+			{ name = "Theme Selector", icon = "◎", description = "Pick a preset or mix your own colour, then Save or Load it." },
 		},
 	},
 	Item = {
