@@ -4585,8 +4585,11 @@ return {
 			{ name = "Total Cost", icon = "$", description = "The item price times the amount, or Price unknown when an item has no price." },
 			{ heading = "Actions" },
 			{ name = "Start AutoBuy", icon = "\u{25B6}", description = "Needs a store and an item. Buys the chosen amount one by one and shows progress and the current step." },
-			{ name = "Buy Rukiry Axe", icon = "\u{2692}", description = "Buys the Can of Worms, the Bag of Sand and the Light Bulb, opens each box, puts the items on their spots and picks up the finished Rukiry Axe. Needs no store or item selection." },
-			{ name = "Stop", icon = "\u{25A0}", description = "Stops buying (also the Rukiry Axe run) and takes you back to where you started." },
+			{ name = "Stop", icon = "\u{25A0}", description = "Stops buying (also the Special runs) and takes you back to where you started." },
+			{ heading = "Special" },
+			{ name = "Power of Ease", icon = "\u{2605}", description = "Goes to the Power of Ease cashier spot and buys it. Needs $10,009,000. Press again (it shows Stop) to cancel." },
+			{ name = "Purchase All Blueprints", icon = "\u{25A3}", description = "Buys and opens every blueprint you do not own yet. The button shows the total cost of the missing ones." },
+			{ name = "Purchase Rukiry Axe", icon = "\u{2692}", description = "Buys the Can of Worms, the Bag of Sand and the Light Bulb, opens each box, puts the items on their spots and picks up the finished axe." },
 			{ name = "AutoBuy Status", icon = "\u{25C8}", description = "Shows what the tab is doing right now, such as Ready, Buying or Done." },
 		},
 	},
@@ -4668,6 +4671,8 @@ UI.Events = {
 	["Autobuy.OpenBoxToggled"] = "enabled",
 	["Autobuy.SpeedChanged"] = "speed",
 	["Autobuy.StartAutoBuy"] = "storeName, entry, amount",
+	["Autobuy.StartAllBlueprints"] = "",
+	["Autobuy.StartPowerOfEase"] = "",
 	["Autobuy.StartRukiryAxe"] = "",
 	["Autobuy.StopAutoBuy"] = "",
 	["Autobuy.StoreSelected"] = "storeName",
@@ -7269,7 +7274,6 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 		local DASH = "\u{2014}"
 		local START_TEXT = E("\u{1F6D2}", "Start AutoBuy")
 		local STOP_TEXT = E("\u{26D4}", "Stop")
-		local RUKIRY_TEXT = E("\u{1FA93}", "Buy Rukiry Axe")
 		local OPEN_BOX_TEXT = "Open Box After Purchase"
 		local ACTIVE_TEXT = USE_EMOJI_LABELS and "Active \u{2705}" or "Active"
 		local TONES = { red = T.red, amber = T.amber, green = T.green, purple = T.purple, muted = T.muted }
@@ -7293,7 +7297,7 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 		local runLabel -- what the running purchase is called when it is not the selected item (the Rukiry Axe run)
 		local message, messageToken = nil, 0
 
-		local render, storeSelected, itemSelected, startClicked, stopClicked
+		local render, storeSelected, itemSelected, startClicked, stopClicked, refreshSpecials
 		local runTotal = DEFAULT_AMOUNT -- amount of the running purchase, shown while buying
 		local setStat, setStatus = function() end, function() end
 		local totalValue, storeStyle, itemStyle, itemDropdown, storeDropdown, startColor, truckToggle
@@ -7389,15 +7393,36 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 		---------------------------------------------------------------- ACTIONS
 		local actionSection, actionFrame = newSection(E("\u{26A1}", "Actions"))
 		actionSection:Button(START_TEXT, function() startClicked() end)
-		actionSection:Button(RUKIRY_TEXT, function()
-			if buying then return end
-			clearMessage()
-			emit("Autobuy.StartRukiryAxe")
-		end)
 		actionSection:Button(STOP_TEXT, function() stopClicked() end)
 		startColor = K.makeColorButton(findButton(actionFrame, START_TEXT), PAL.green)
-		K.makeColorButton(findButton(actionFrame, RUKIRY_TEXT), PAL.neutral)
 		K.makeColorButton(findButton(actionFrame, STOP_TEXT), PAL.red)
+
+		---------------------------------------------------------------- SPECIAL
+		-- one button per special purchase. While that run is active its button reads "Stop" and a second press cancels it.
+		-- The main script can change a button's text through UI.Display.AutobuySpecialText(key, text).
+		local specials = {
+			{ key = "poe", label = "Power of Ease", text = "Power of Ease ($10,009,000)", event = "Autobuy.StartPowerOfEase" },
+			{ key = "blueprints", label = "All Blueprints", text = "Purchase All Blueprints", event = "Autobuy.StartAllBlueprints" },
+			{ key = "rukiry", label = "Rukiry Axe", text = "Purchase Rukiry Axe ($7,400)", event = "Autobuy.StartRukiryAxe" },
+		}
+		local specialSection, specialFrame = newSection(E("\u{2B50}", "Special"))
+		for _, sp in ipairs(specials) do
+			sp.firstText = sp.text
+			specialSection:Button(sp.firstText, function()
+				if buying then
+					if runLabel == sp.label then emit("Autobuy.StopAutoBuy") end
+					return
+				end
+				clearMessage()
+				emit(sp.event)
+			end)
+			sp.button = findButton(specialFrame, sp.firstText)
+		end
+		refreshSpecials = function()
+			for _, sp in ipairs(specials) do
+				if sp.button then sp.button.Text = (buying and runLabel == sp.label) and "Stop" or sp.text end
+			end
+		end
 
 		---------------------------------------------------------------- rendering
 		local function statusInfo()
@@ -7426,6 +7451,7 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 				paint(totalValue, { TextColor3 = tone }, .15)
 			end
 			if startColor then startColor:SetActive(buying) end
+			if refreshSpecials then refreshSpecials() end
 			setStatus(statusInfo())
 		end
 
@@ -7509,6 +7535,13 @@ clearClicked = function() -- the slider values, speed and rotation stay as they 
 
 		UI.Display.AutobuyMessage = function(text, tone, seconds)
 			if text then setMessage(text, tone, seconds) else clearMessage() end
+			render()
+		end
+
+		UI.Display.AutobuySpecialText = function(key, text)
+			for _, sp in ipairs(specials) do
+				if sp.key == key then sp.text = text end
+			end
 			render()
 		end
 
