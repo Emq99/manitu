@@ -4499,6 +4499,7 @@ return {
 			{ name = "Status", icon = "●", description = "Shows Idle, Waiting for tree selection, Waiting for sawmill selection, Running, Stopped or Finished." },
 			{ name = "Start Mod (Axe Method)", icon = "▶", description = "Press Start Mod, click your cut tree, then click your sawmill." },
 			{ name = "Stop Mod", icon = "■", description = "Stops the mod." },
+			{ name = "Mod Sawmill (Blueprint)", icon = "\u{25A3}", description = "Click your sawmill and a Wall2 blueprint is placed at its output end. Fill the blueprint with planks yourself so the modded log lands on a full surface. Press again to cancel." },
 			{ heading = "End Times Tree" },
 			{ name = "View End Times Tree", icon = "◎", description = "Switches between viewing the End Times tree and stopping the view." },
 			{ heading = "Live Wood Values" },
@@ -4740,6 +4741,7 @@ UI.Events = {
 	["Wood.ClickToCutPlank"] = "",
 	["Wood.ClickToSellLog"] = "",
 	["Wood.DismemberTree"] = "",
+	["Wood.ModSawmill"] = "",
 	["Wood.RefreshValues"] = "",
 	["Wood.SellAllPlanks"] = "",
 	["Wood.ShowWoodValue"] = "enabled",
@@ -5576,6 +5578,14 @@ UI.Display.TreeProgress = function(count) progressCount = math.clamp(count, 0, t
 	modStartHover = makeInteractive(findButton(modFrame, START_MOD_TEXT))
 UI.Display.ModState = setModState
 	makeInteractive(findButton(modFrame, STOP_MOD_TEXT))
+	local MOD_SAWMILL_TEXT = "Mod Sawmill (Blueprint)"
+	local modSawmillButton = modSection:Button(MOD_SAWMILL_TEXT, function() emit("Wood.ModSawmill") end)
+	local modSawmillHover = makeInteractive(findButton(modFrame, MOD_SAWMILL_TEXT))
+	-- the main script calls this: true while it waits for your sawmill click, so the button turns into Cancel
+	UI.Display.ModSawmillState = function(active)
+		modSawmillButton:ChangeText(active and "Cancel Mod Sawmill" or MOD_SAWMILL_TEXT)
+		if modSawmillHover then modSawmillHover:SetActive(active == true) end
+	end
 
 	---------------------------------------------------------------- 🌋 END TIMES TREE
 	local endSection, endFrame = newSection("End Times Tree")
